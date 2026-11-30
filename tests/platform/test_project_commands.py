@@ -314,12 +314,28 @@ class ProjectCommandTests(unittest.TestCase):
             path.write_text("".join(f"{name}={value}\n" for name, value in values.items()), encoding="utf-8")
             with self.assertRaises(ValueError):
                 project.load_configuration(root, "dev")
-    def test_up_and_e2e_fail_closed_before_docker_until_migration_gate_exists(self) -> None:
+    def test_e2e_and_prod_start_still_fail_closed_before_docker(self) -> None:
         with patch("scripts.project.subprocess.run") as run:
-            for action in ("up", "e2e"):
-                with self.subTest(action=action):
-                    self.assertNotEqual(project.main([action]), 0)
+            self.assertEqual(project.main(["e2e"]), 2)
+            self.assertEqual(project.main(["up", "--mode", "prod"]), 2)
             run.assert_not_called()
+
+    def test_dev_start_requires_migration_before_starting_apps(self) -> None:
+        name = "seo-local-dev-" + "a" * 24
+        config = project.Configuration(Path("fixture.env"), name)
+        with (
+            patch("scripts.project.load_configuration", return_value=config),
+            patch("scripts.project.require_local_docker") as require_docker,
+            patch("scripts.project.run_checked", side_effect=(0, 2)) as run,
+        ):
+            self.assertEqual(project.main(["up"]), 2)
+        require_docker.assert_called_once()
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][-5:], ["up", "--wait", "--wait-timeout", "90", "postgres"])
+        self.assertEqual(calls[1][-5:], ["run", "--rm", "--no-deps", "--build", "database-migrate"])
+        for command in calls:
+            self.assertEqual(command[command.index("--project-name") + 1], name)
 
     def test_make_and_powershell_are_thin_wrappers(self) -> None:
         root = Path(__file__).resolve().parents[2]

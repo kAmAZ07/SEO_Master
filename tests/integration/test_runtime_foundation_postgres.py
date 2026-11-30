@@ -1,14 +1,16 @@
 """Real migrations, conservative client adoption and readonly runtime permissions."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+import secrets
 import uuid
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from services.client_api_gateway.models import Base as ClientBase
 from services.event_resilience import ensure_event_tracking_tables_sync
+from services.management_service.migrations.local import MIGRATOR, RUNTIME, prepare
 from services.management_service.migrations.runner import migrate
 from shared.schema_state import require_client_schema, require_producer_barrier
 from tests.integration.test_migrations_postgres import ADMIN_URL, TempDatabase
@@ -27,6 +29,83 @@ def foundation():
         database.alembic("upgrade", "head")
         upgrade(database)
         yield database
+
+
+def test_local_prepare_migrates_empty_database_and_preserves_existing_runtime_rows():
+    admin = create_engine(ADMIN_URL)
+    owns_roles = False
+    try:
+        with admin.connect() as connection:
+            assert not connection.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN (:first,:second))"),
+                                         {"first": MIGRATOR, "second": RUNTIME})
+        owns_roles = True
+        with TempDatabase() as database:
+            def prepare_local() -> None:
+                with database.engine.connect() as connection:
+                    prepare(connection, runtime_password=password, expected_database=database.name,
+                            expected_owner=database.engine.url.username or "")
+
+            password = secrets.token_urlsafe(32)
+            database.engine.hide_parameters = True
+            prepare_local()
+            assert database.scalar("SELECT pg_get_userbyid(relowner) FROM pg_class "
+                                   "WHERE oid='public.alembic_version'::regclass") == MIGRATOR
+            assert database.scalar("SELECT pg_get_userbyid(relowner) FROM pg_class "
+                                   "WHERE oid='public.management_alembic_version'::regclass") == MIGRATOR
+            database.run("INSERT INTO reporting_schema.reports (report_id, root_url, data) "
+                         "VALUES ('keep', 'https://example.test/', '{\"kept\": true}')")
+            # Structural fixture for the ACL once AL-11 owns this relation.
+            database.run(f"SET LOCAL ROLE {MIGRATOR}; CREATE TABLE public.event_outbox (id integer PRIMARY KEY, body jsonb)")
+            prepare_local()
+            assert database.scalar("SELECT data->>'kept' FROM reporting_schema.reports WHERE report_id='keep'") == "true"
+            assert database.scalar("SELECT NOT has_table_privilege(:role, 'public.alembic_version', 'UPDATE')",
+                                   role=RUNTIME)
+            assert database.scalar("SELECT NOT has_table_privilege(:role, 'semantic_schema.recommendation_versions', 'DELETE')",
+                                   role=RUNTIME)
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert database.scalar("SELECT has_table_privilege(:role, 'public.event_outbox', :privilege)",
+                                       role=RUNTIME, privilege=privilege)
+            runtime = create_engine(database.engine.url.set(username=RUNTIME, password=password), hide_parameters=True)
+            try:
+                with runtime.begin() as connection:
+                    require_client_schema(connection)
+                    connection.exec_driver_sql("INSERT INTO public.event_outbox VALUES (1, '{}')")
+                    connection.exec_driver_sql("UPDATE public.event_outbox SET body='{\"changed\": true}'")
+                    assert connection.scalar(text("SELECT body->>'changed' FROM public.event_outbox")) == "true"
+                    connection.exec_driver_sql("DELETE FROM public.event_outbox")
+                with runtime.begin() as connection, pytest.raises(DBAPIError):
+                    connection.exec_driver_sql("CREATE TABLE public.forbidden (id int)")
+            finally:
+                runtime.dispose()
+            for grant, revoke in (
+                (f"GRANT TRUNCATE ON public.management_changelog TO {RUNTIME}",
+                 f"REVOKE TRUNCATE ON public.management_changelog FROM {RUNTIME}"),
+                (f"GRANT UPDATE (version_num) ON public.alembic_version TO {RUNTIME}",
+                 f"REVOKE UPDATE (version_num) ON public.alembic_version FROM {RUNTIME}"),
+                (f"GRANT SELECT ON public.alembic_version TO {RUNTIME} WITH GRANT OPTION",
+                 f"REVOKE GRANT OPTION FOR SELECT ON public.alembic_version FROM {RUNTIME}"),
+            ):
+                database.run(grant)
+                with pytest.raises(RuntimeError, match="^LOCAL_SCHEMA_RUNTIME_GRANTS_EXCEED_POLICY$"):
+                    prepare_local()
+                database.run(revoke)
+            assert database.scalar("SELECT data->>'kept' FROM reporting_schema.reports WHERE report_id='keep'") == "true"
+    finally:
+        if owns_roles:
+            with admin.begin() as connection:
+                connection.exec_driver_sql(f"DROP ROLE IF EXISTS {RUNTIME}, {MIGRATOR}")
+        admin.dispose()
+
+
+def test_local_prepare_rejects_unowned_database_before_modifying_it():
+    with TempDatabase() as database:
+        database.run("CREATE TABLE public.legacy_fixture (value integer); INSERT INTO public.legacy_fixture VALUES (9)")
+        with database.engine.connect() as connection:
+            with pytest.raises(RuntimeError, match="^LOCAL_SCHEMA_EXISTING_DATABASE_REQUIRES_REVIEW$"):
+                prepare(connection, runtime_password=secrets.token_urlsafe(32), expected_database=database.name,
+                        expected_owner=database.engine.url.username or "")
+        assert database.scalar("SELECT value FROM public.legacy_fixture") == 9
+        assert database.scalar("SELECT to_regclass('public.alembic_version') IS NULL")
 
 
 def test_runtime_readiness_works_with_select_only_and_no_ddl(foundation):

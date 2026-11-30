@@ -97,7 +97,7 @@ Snapshot берёт **текущие рабочие байты отслежив�
 
 Native probe использует настоящий Alembic и временный пустой versions-каталог, запрещает application imports, dotenv, сеть/native DBAPI и проверяет отсутствие engine/version-DDL/revision callback в отказных сценариях. Это не скрытый skipped test: отсутствие закреплённых зависимостей завершает команду ошибкой. При отдельном tooling Python для mypy нужно добавить `--python-executable <python-из-management-test-окружения>`; strict только со stdlib-фейками без реальных vendor types не считается проверкой `env.py`. Регрессия workflow требует mandatory native/type шаги без `if`/`continue-on-error`.
 
-Полный registry и schema parity, отдельные migration/runtime roles, empty/legacy PostgreSQL, backup/restore и отсутствие startup DDL проверяются до открытия `up/e2e`. Source adapter сам по себе не даёт разрешения применять миграции к общей БД.
+Полный registry и schema parity остаются условием autogeneration. Штатный dev-запуск использует явные ревизии и отдельные роли. Для существующей БД вне dev-процедуры нужны проверка схемы, резервная копия и согласованный план миграции.
 ### Чистые ORM-определения management/client
 Канонические определения находятся в `services/management_service/models.py` и `services/client_api_gateway/models.py`. Эти модули загружают SQLAlchemy metadata без импорта `db` packages, настроек, `.env`, engine или AL-моделей. `db/models.py` содержат совместимые aliases, включая management `HITLStatus`: это те же объекты классов, enums, mapper, Table и `Base.metadata`.
 
@@ -107,7 +107,7 @@ Management metadata содержит 6 таблиц, Client metadata — 2. Mapp
 
 Native model/import тесты обязательны в соответствующих backend-профилях и Windows/Linux CI matrix. Management проверяется с SQLAlchemy 2.0.55/Pydantic 2.5.3, Client — со своим runtime-lock.
 
-Проверяются реальные 6+2 таблицы и полные наборы колонок, ownership policy, identity aliases/mapper/Table, multiplicity aliases, единственный module-level registry и точный состав его mapped classes. Зафиксированы String lengths, все FK targets/ondelete, полные enum members/values, UUID/JSONB и dict defaults; дополнительно проверяются ORM relationships и компиляция PostgreSQL table/index expressions. Это ограниченный regression-контракт, а не исчерпывающая проверка каждого свойства legacy mappings. Создание engine, DDL, настройки/секреты, `.env` и случайная сеть блокируются. Компиляция SQL ничего не применяет к БД; это не schema parity, PostgreSQL-тест или запуск сервиса. Core registry остаётся неполным; Alembic adapter и его fail-closed generation не изменены. Startup/runtime DDL, роли, empty/legacy DB и `up/e2e` остаются открытыми.
+Проверяются реальные 6+2 таблицы и полные наборы колонок, ownership policy, identity aliases/mapper/Table, multiplicity aliases, единственный module-level registry и точный состав его mapped classes. Зафиксированы String lengths, все FK targets/ondelete, полные enum members/values, UUID/JSONB и dict defaults. Дополнительно проверяются ORM relationships и компиляция PostgreSQL table/index expressions. Создание engine, DDL, настройки/секреты, `.env` и случайная сеть блокируются. PostgreSQL и запуск сервисов проверяются отдельными сценариями. Неполный Core registry по-прежнему блокирует autogeneration.
 
 ## Владельцы и независимое ревью
 В `.github/CODEOWNERS` назначены Арсений (`@kAmAZ07`) и Александра (`@sshpv`) по декомпозиции AL/AR. По умолчанию неперечисленные файлы относятся к платформенной зоне Арсения. Новые прикладные модули и тесты Александры нужно добавлять в правила в том же PR.
@@ -150,13 +150,13 @@ CODEOWNERS обозначает ответственность, но не зам
     .\scripts\project.ps1 build
     .\scripts\project.ps1 down
 
-Make предоставляет `bootstrap`, `config`, `up`, `test`, `e2e`, `lint`, `build`, `down`; параметры — `PYTHON`, `PHP`, `MODE`. Команды `up` и `e2e` пока возвращают код 2 с `MIGRATION_GATE_BLOCKED` **до любого Docker-вызова**. Это незакрытый gate, не успешный no-op и не выполненный E2E.
+Make предоставляет `bootstrap`, `config`, `up`, `test`, `e2e`, `lint`, `build`, `down`. Параметры — `PYTHON`, `PHP`, `MODE`. Для локального стека выполните `make bootstrap` и `make up` либо `.\scripts\project.ps1 bootstrap` и `.\scripts\project.ps1 up`. `up` разрешён для `dev`. Общий `e2e` возвращает код 2 с `MIGRATION_GATE_BLOCKED` до Docker-вызовов. Браузерную проверку пути от версии предложения до отката можно выполнить отдельно по [TESTING.md](TESTING.md).
 
 `bootstrap` генерирует только локальные dev-ключи через `secrets`, не запускает сервисы, не устанавливает пакеты и не делает DDL/seed. Конфигурация сохраняется в игнорируемом `.seo-local/dev/environment.env`; каталог исключён и из Docker context. На POSIX права каталога/файла — 0700/0600; на Windows выставляется текущий владелец, удаляются унаследованные и чужие явные ACE, проверяется защищённый DACL с единственным owner SID/FullControl. И каталог, и файл проверяются до чтения существующих ключей. Повторный bootstrap сохраняет project name и ключи, неизвестные/дублирующие параметры, ссылки и неверный формат отвергаются. Это локальный файл с открытыми ключами, защищённый ОС, не production secret storage. Не копируйте его в чаты, Git, логи или артефакты.
 
 Рабочие `.env`, `.env.production`, DSN, `COMPOSE_*`, `DOCKER_*`, `NODE_OPTIONS`, индексы pip/uv и npm overrides из родительской сессии не наследуются. Frontend получает отдельные временные HOME/USERPROFILE/APPDATA, cache и TEMP/TMP/TMPDIR, разные пустые user/global npm configs и явный публичный registry. Node/npm/PHP пути канонизируются до смены дочернего cwd. Compose получает явные `--env-file`, `--project-directory`, два `--file` и уникальный `--project-name`. `config` использует только `--quiet`: отрендеренный конфиг и ошибки Docker с возможной интерполяцией секретов не печатаются. `build` и `down` дополнительно требуют строго локальный npipe/unix Docker context и доступный Linux daemon; удалённый npipe authority отвергается до daemon-вызова. Произвольные Compose-флаги и команды не принимаются.
 
-`down` останавливает только project из собственной dev-конфигурации и **не** передаёт `-v`, `--volumes`, `--remove-orphans` или `--rmi`. Удаление томов/данных в интерфейсе отсутствует. CLI не является границей доступа к Docker: прямой `docker compose up` обходит runner и до закрытия gates запрещён эксплуатационной процедурой.
+`down` останавливает project из собственной dev-конфигурации и сохраняет тома и образы. Для запуска используйте платформенный runner, который последовательно проверяет БД, миграции, сервисы и consumers.
 
 Прежние `scripts/seed_demo_data.py` и `scripts/cleanup_demo_data.py` возвращают код 2 (`DEMO_COMMAND_DISABLED`) до открытия БД при любом окружении. Для демонстрации сценариев используйте отдельные фикстуры из [TESTING.md](TESTING.md), которые создают и очищают только собственные временные ресурсы. Отключение команд сохраняет ранее созданные данные. Разбор и удаление данных старой демонстрации требуют отдельного подтверждения принадлежности проекта и сохранности журнала операций.
 
@@ -183,12 +183,17 @@ Redis закреплён на 7.4; конфигурация с паролем с
 
 DB/Redis/RabbitMQ настройки сервисов используют явные префиксы `AUDIT_`, `SEMANTIC_`, `REPORTING_`. CORS запрещает `*` с credentials; auto-approval выключен. Proxy forwarding по умолчанию не доверяется: публичный лимитер видит frontend как одного клиента, поэтому локальный лимит общий. Production ingress требует конкретного trusted proxy/identity; доверять всем private сетям ради обхода лимита запрещено.
 
-### Почему запуск остаётся закрыт
+### Миграции и readiness
+
+Reporting при старте читает Core-ревизию и проверяет таблицы отчётов, аналитики, журнала и обработки событий. Схему создаёт Core Alembic. Учётной записи Reporting права DDL для запуска не требуются.
 
 Execution authority использует отдельные no-DDL runtime roles, read-only FS и UID10001. Client/Audit/Semantic и event resilience проверяют мигрированную схему при startup; legacy Client plaintext schema отклоняется. Heads, adoption и Core producer barrier описаны в [EXECUTION.md](EXECUTION.md). Bootstrap добавляет отсутствующий executor credential без ротации остальных dev-ключей; WordPress bindings/request+receipt env keys передаются явно.
 
-До общего запуска необходимы полные runtime grants, worker/scheduler readiness, browser egress и legacy migration/restore. Роль `seo_runtime` и grants автоматически не создаются. Native test stand создаёт собственные роли и мигрирует только свою временную БД.
-До открытия `up/e2e` нужны версионированные миграции/роли, устранённый startup DDL, тесты empty/legacy DB на отдельном разрешённом стенде, безопасный browser egress и полноценная readiness. Management health использует `/health/ready`, worker — адресованный inspect ping. Beat status проверяет доступность worker, но ещё не доказывает свежесть scheduler heartbeat; `/health` остальных сервисов также не доказывает живой consumer. Эти ограничения остаются открытыми.
+`up` дожидается PostgreSQL, запускает одноразовый `database-migrate`, затем запускает приложения и проверяет consumers RabbitMQ. Core и Management Alembic выполняются по порядку от роли `seo_schema_migrator` без LOGIN. Администратор отдельной dev-БД выдаёт `seo_runtime` права на конкретные таблицы и проверяет подключение от её имени. Версии миграций и история исполнения защищены отдельными правами. Приложения получают только runtime-пароль.
+
+Подготовитель принимает пустую БД или Core-схему, созданную этой локальной ролью. Знакомая версия в неизвестной БД сама по себе не разрешает принятие её схемы. Ошибка миграции останавливает запуск приложений. Повторная подготовка использует прежние ключи и данные. Существующую legacy-БД мигрируют отдельно по проверенному плану. Native test stand создаёт собственные роли и мигрирует временную БД.
+
+Management проверяется через `/health/ready`, worker через адресованный inspect ping, Beat через heartbeat работающего scheduler. RabbitMQ допускает запуск приложений после готовности брокера и AMQP-listener. Стартовый runner проверяет consumers обязательных очередей Audit, Semantic, Reporting и Management. Сквозной E2E, browser egress и внешняя приёмка продолжают требовать отдельных проверок. [Проверки RabbitMQ 3.13](https://www.rabbitmq.com/docs/3.13/monitoring)
 
 Ревизия `20261110_001_legacy_map_unproven` заменяет совпадение по host на статус `candidate`. Предложенный проект хранится в `candidate_project_id`, а `project_id` остаётся пустым до доказательства владельца. Для миграции прав и истории нужна подтверждённая карта. Alembic source adapter блокирует autogeneration при неполной metadata. [Контракт соответствий](../contracts/projects.md)
 

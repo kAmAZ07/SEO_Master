@@ -1,8 +1,7 @@
 from contextlib import asynccontextmanager
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine, async_sessionmaker
 from services.reporting_service.config import settings
-from services.reporting_service.db.models import Base
+from shared.schema_state import require_core_schema
 
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
@@ -30,8 +29,9 @@ async def get_session():
 
 
 async def init_db() -> None:
-    engine = _get_engine()
-    async with engine.begin() as conn:
-        await conn.execute(text("CREATE SCHEMA IF NOT EXISTS reporting_schema"))
-        if settings.auto_create_tables:
-            await conn.run_sync(Base.metadata.create_all)
+    async with _get_engine().connect() as conn:
+        await conn.run_sync(lambda sync: require_core_schema(sync, (
+            "reporting_schema.reports", "reporting_schema.metrics_history",
+            "reporting_schema.gsc_data", "reporting_schema.ga4_data", "reporting_schema.yandex_webmaster_data",
+            "public.changelog", "public.processed_events", "public.failed_events",
+        )))

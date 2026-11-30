@@ -283,6 +283,7 @@ def require_local_docker() -> None:
 
 def _wait_for_broker_consumers(command: list[str], root: Path) -> bool:
     deadline = time.monotonic() + 45
+    consumers: set[str] = set()
     while time.monotonic() < deadline:
         result = subprocess.run(
             [*command, "exec", "--no-TTY", "rabbitmq", "rabbitmqctl", "-q", "list_queues", "name", "consumers"],
@@ -294,6 +295,9 @@ def _wait_for_broker_consumers(command: list[str], root: Path) -> bool:
         if result.returncode == 0 and REQUIRED_BROKER_QUEUES <= consumers:
             return True
         time.sleep(1)
+    missing = sorted(REQUIRED_BROKER_QUEUES - consumers)
+    if missing:
+        print("LOCAL_EVENT_CONSUMERS_MISSING " + ", ".join(missing), file=sys.stderr)
     return False
 
 

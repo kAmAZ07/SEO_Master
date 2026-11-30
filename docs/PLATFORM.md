@@ -193,7 +193,7 @@ Execution authority использует отдельные no-DDL runtime roles
 
 Подготовитель принимает пустую БД или Core-схему, созданную этой локальной ролью. Знакомая версия в неизвестной БД сама по себе не разрешает принятие её схемы. Ошибка миграции останавливает запуск приложений. Повторная подготовка использует прежние ключи и данные. Существующую legacy-БД мигрируют отдельно по проверенному плану. Native test stand создаёт собственные роли и мигрирует временную БД.
 
-Management проверяется через `/health/ready`, worker через адресованный inspect ping, Beat через heartbeat работающего scheduler. Стартовый runner также проверяет наличие consumers в обязательных очередях Audit, Semantic, Reporting и Management. Сквозной E2E, browser egress и внешняя приёмка продолжают требовать отдельных проверок.
+Management проверяется через `/health/ready`, worker через адресованный inspect ping, Beat через heartbeat работающего scheduler. RabbitMQ допускает запуск приложений после готовности брокера и AMQP-listener. Стартовый runner проверяет consumers обязательных очередей Audit, Semantic, Reporting и Management. Сквозной E2E, browser egress и внешняя приёмка продолжают требовать отдельных проверок. [Проверки RabbitMQ 3.13](https://www.rabbitmq.com/docs/3.13/monitoring)
 
 Ревизия `20261110_001_legacy_map_unproven` заменяет совпадение по host на статус `candidate`. Предложенный проект хранится в `candidate_project_id`, а `project_id` остаётся пустым до доказательства владельца. Для миграции прав и истории нужна подтверждённая карта. Alembic source adapter блокирует autogeneration при неполной metadata. [Контракт соответствий](../contracts/projects.md)
 

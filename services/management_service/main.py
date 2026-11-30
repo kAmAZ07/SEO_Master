@@ -6,8 +6,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import uvicorn
 
+from services.event_relay import start_relay, stop_relay, sync_db_runner
 from services.management_service.config import settings
-from services.management_service.db.session import get_db_health, init_db
+from services.management_service.db.session import SessionLocal, get_db_health, init_db
 from services.management_service.events.consumers import consumers_are_running, start_consumers, stop_consumers
 from services.management_service.events.publishers import check_rabbitmq_connection
 from services.management_service.api.endpoints import executions, hitl, internal, projects, tasks
@@ -34,12 +35,14 @@ async def lifespan(app: FastAPI):
         logger.error("Failed to start mandatory Management Service consumers (%s)", type(exc).__name__)
         raise RuntimeError("MANAGEMENT_CONSUMER_STARTUP_FAILED") from None
 
+    relay_task, relay_stop = start_relay(sync_db_runner(SessionLocal), settings.rabbitmq_url)
     try:
         logger.info("Management Service started successfully")
         yield
     finally:
         logger.info("Shutting down Management Service")
 
+        await stop_relay(relay_task, relay_stop)
         await stop_consumers()
 
         logger.info("Management Service stopped")

@@ -7,11 +7,8 @@ from sqlalchemy import select
 from services.semantic_service.config import settings
 from services.semantic_service.db.models import ContentDraftRow
 from services.semantic_service.db.session import get_session
-from services.event_resilience import (
-    ResilientConsumerConfig,
-    declare_resilient_queue,
-    process_resilient_message,
-)
+from services.event_inbox import process_inbox_message
+from services.event_resilience import ResilientConsumerConfig, declare_resilient_queue
 
 
 def _extract_payload(message: dict) -> dict:
@@ -47,7 +44,8 @@ def _build_interlink_draft(metadata: dict) -> dict:
     }
 
 
-async def _handle_event(event: dict) -> None:
+async def _handle_event(session, event: dict) -> None:
+    """Эффект в транзакции inbox: черновик и запись о доставке фиксируются вместе."""
     if event.get("event_name") not in (None, "TaskCreated"):
         return
 
@@ -70,26 +68,24 @@ async def _handle_event(event: dict) -> None:
         **_build_interlink_draft(metadata),
     }
 
-    async with get_session() as session:
-        existing = await session.execute(select(ContentDraftRow).where(ContentDraftRow.draft_id == draft_id))
-        row = existing.scalar_one_or_none()
-        if row is None:
-            session.add(
-                ContentDraftRow(
-                    draft_id=draft_id,
-                    project_id=project_id,
-                    root_url=root_url,
-                    created_at=datetime.now(timezone.utc),
-                    drafts=draft_payload,
-                )
+    existing = await session.execute(select(ContentDraftRow).where(ContentDraftRow.draft_id == draft_id))
+    row = existing.scalar_one_or_none()
+    if row is None:
+        session.add(
+            ContentDraftRow(
+                draft_id=draft_id,
+                project_id=project_id,
+                root_url=root_url,
+                created_at=datetime.now(timezone.utc),
+                drafts=draft_payload,
             )
-        else:
-            row.project_id = project_id
-            row.root_url = root_url
-            row.drafts = draft_payload
-            row.updated_at = datetime.now(timezone.utc)
-            session.add(row)
-        await session.commit()
+        )
+    else:
+        row.project_id = project_id
+        row.root_url = root_url
+        row.drafts = draft_payload
+        row.updated_at = datetime.now(timezone.utc)
+        session.add(row)
 
 
 async def maybe_start_task_created_consumer() -> None:
@@ -113,11 +109,11 @@ async def maybe_start_task_created_consumer() -> None:
 
         async with q.iterator() as it:
             async for msg in it:
-                await process_resilient_message(
+                await process_inbox_message(
                     msg,
                     config=config,
                     session_factory=get_session,
                     handler=_handle_event,
-                    expected_event_names=("TaskCreated", None),
+                    expected_event_names=("TaskCreated",),
                 )
                 await asyncio.sleep(0)

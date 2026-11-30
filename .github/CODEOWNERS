@@ -10,6 +10,10 @@
 /services/project_integrations/ @sshpv
 /services/reporting_service/ @sshpv
 /services/event_resilience.py @sshpv
+/services/event_envelope.py @sshpv
+/services/event_outbox.py @sshpv
+/services/event_relay.py @sshpv
+/services/event_inbox.py @sshpv
 /shared/netpolicy.py @sshpv
 /shared/projects/ @sshpv
 /database/ @sshpv
@@ -35,6 +39,12 @@
 /tests/unit/test_semantic_proposals.py @sshpv
 /tests/unit/test_semantic_proposals_extra.py @sshpv
 /tests/unit/test_semantic_scoring_api.py @sshpv
+/tests/unit/test_event_envelope.py @sshpv
+/tests/unit/test_event_relay.py @sshpv
+/tests/unit/test_event_inbox.py @sshpv
+/tests/unit/test_semantic_event_outbox_producer.py @sshpv
+/tests/unit/test_audit_event_outbox_producer.py @sshpv
+/tests/unit/test_management_event_outbox_producer.py @sshpv
 /tests/unit/test_meta_checker.py @sshpv
 /tests/unit/test_metrics_calculator.py @sshpv
 /tests/unit/test_reporting_score_metrics.py @sshpv
@@ -55,6 +65,7 @@
 /tests/unit/test_public_audit_claim_token.py @sshpv
 /tests/integration/test_migrations_postgres.py @sshpv
 /tests/integration/test_semantic_postgres.py @sshpv
+/tests/integration/test_event_outbox_postgres.py @sshpv
 
 # Арсений: согласование, CMS и платформа.
 /.github/ @kAmAZ07

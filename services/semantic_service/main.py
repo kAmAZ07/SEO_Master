@@ -19,7 +19,8 @@ from services.semantic_service.scoring.eeat_analyzer import analyze_eeat
 from services.semantic_service.scoring.persistence import eeat_row_fields, eeat_view, ff_row_fields, ff_view
 from services.semantic_service.scoring.readings import ReadingError
 from services.semantic_service.llm.llm_client import LlmRuntime, open_runtime
-from services.semantic_service.events.ff_score_recalculated import publish_ffscore_recalculated
+from services.semantic_service.events.ff_score_recalculated import FFScoreOutcome, enqueue_ffscore_recalculated
+from services.event_relay import async_db_runner, start_relay, stop_relay
 from services.semantic_service.events.crawl_completed_handler import maybe_start_crawl_completed_consumer
 from services.semantic_service.events.task_created_handler import maybe_start_task_created_consumer
 from services.semantic_service.analysis.pipeline import create_semantic_analysis
@@ -42,10 +43,12 @@ async def _startup() -> None:
     await init_db()
     asyncio.create_task(maybe_start_crawl_completed_consumer())
     asyncio.create_task(maybe_start_task_created_consumer())
+    app.state.outbox_relay, app.state.outbox_stop = start_relay(async_db_runner(get_session), settings.rabbitmq_url)
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
+    await stop_relay(getattr(app.state, "outbox_relay", None), getattr(app.state, "outbox_stop", None))
     if _runtime is not None:
         await _runtime.aclose()
 
@@ -173,6 +176,21 @@ async def ff_score(payload: FFScoreRequest) -> FFScoreResponse:
     ff_id = str(uuid.uuid4())
     eeat_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc)
+    eeat_details = {
+        "score_id": eeat_id,
+        "formula_version": eeat_res["formula_version"],
+        "status": eeat_res["status"],
+        "score": eeat_res["score"],
+        "breakdown": eeat_res["breakdown"],
+        "partial": eeat_res["partial"],
+        "missing_inputs": eeat_res["missing_inputs"],
+        "heuristic": eeat_res["heuristic"],
+    }
+    outcome = FFScoreOutcome(
+        project_id=payload.project_id, root_url=root_url, ff_score_id=ff_id, ff_score=ff["ff_score"],
+        components=ff["components"], status=ff["status"], formula_version=ff["formula_version"],
+        inputs=ff["inputs"], eeat_details=eeat_details,
+    )
     async with get_session() as session:
         session.add(
             EEATScoreRow(score_id=eeat_id, project_id=payload.project_id, root_url=root_url, created_at=created_at, **eeat_row_fields(eeat_res))
@@ -187,29 +205,10 @@ async def ff_score(payload: FFScoreRequest) -> FFScoreResponse:
                 **ff_row_fields(ff),
             )
         )
+        # Событие и строки балла фиксируются одной транзакцией: либо есть всё, либо ничего (ТЗ §15.1).
+        await session.flush()
+        await session.run_sync(enqueue_ffscore_recalculated, outcome)
         await session.commit()
-
-    eeat_details = {
-        "score_id": eeat_id,
-        "formula_version": eeat_res["formula_version"],
-        "status": eeat_res["status"],
-        "score": eeat_res["score"],
-        "breakdown": eeat_res["breakdown"],
-        "partial": eeat_res["partial"],
-        "missing_inputs": eeat_res["missing_inputs"],
-        "heuristic": eeat_res["heuristic"],
-    }
-    await publish_ffscore_recalculated(
-        project_id=payload.project_id,
-        root_url=root_url,
-        ff_score_id=ff_id,
-        ff_score=ff["ff_score"],
-        components=ff["components"],
-        status=ff["status"],
-        formula_version=ff["formula_version"],
-        inputs=ff["inputs"],
-        eeat_details=eeat_details,
-    )
 
     return FFScoreResponse(
         ff_score_id=ff_id,

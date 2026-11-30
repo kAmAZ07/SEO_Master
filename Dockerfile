@@ -26,6 +26,10 @@ COPY services/semantic_service/proposals/facts.py ./services/semantic_service/pr
 COPY services/semantic_service/proposals/derive.py ./services/semantic_service/proposals/
 COPY services/semantic_service/proposals/validators.py ./services/semantic_service/proposals/
 COPY services/event_resilience.py ./services/event_resilience.py
+COPY services/event_envelope.py ./services/event_envelope.py
+COPY services/event_outbox.py ./services/event_outbox.py
+COPY services/event_relay.py ./services/event_relay.py
+COPY services/event_inbox.py ./services/event_inbox.py
 
 RUN groupadd --gid 10001 appuser && useradd --uid 10001 --gid appuser --no-create-home appuser && \
     mkdir -p /app/logs /app/reports && chown appuser:appuser /app/logs /app/reports

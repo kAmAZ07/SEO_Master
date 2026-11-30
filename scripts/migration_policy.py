@@ -57,7 +57,8 @@ CORE_TABLES = frozenset(
             "gsc_data", "ga4_data", "yandex_webmaster_data", "reports",
             "metrics_history", "cost_efficiency",
         )),
-        ("public", ("users", "changelog", "domain_events", "processed_events", "failed_events")),
+        ("public", ("users", "changelog", "domain_events", "processed_events", "failed_events",
+            "event_outbox")),
     )
     for name in names
 )

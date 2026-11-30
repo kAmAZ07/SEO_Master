@@ -42,6 +42,7 @@ class BackendToolingTests(unittest.TestCase):
             "tests/unit/test_management_approvals.py",
             "tests/unit/test_management_recovery.py",
             "tests/unit/test_verification_policy.py",
+            "tests/unit/test_management_event_outbox_producer.py",
         ))
         self.assertEqual(client.tests, (
             "tests/unit/test_client_startup.py",

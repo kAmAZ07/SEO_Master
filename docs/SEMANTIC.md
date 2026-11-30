@@ -118,11 +118,11 @@
 - подробности E-E-A-T — в объекте `eeat_details` (`score_id`, `status`, `score`, `breakdown`, `partial`, `missing_inputs`);
 - NaN, Infinity и значения вне 0…100 событие не пропускает.
 
-Reporting-обработчик сохраняет `eeat` как есть; чтобы сохранять и разбивку, ему нужно читать `eeat_details` (в AL-5 не менялся).
+Reporting-обработчик (`services/reporting_service/events/score_metrics.py`, AL-10) сохраняет в `metrics_history.metrics`: `ff_score`, `status`, `formula_version`, `schema_version`, `components`, `inputs`, `eeat_score` и его алиас `eeat` (число или `null`), `eeat_details` (объект). Ноль остаётся нулём, а не `{}`. Объект в `eeat` у событий версии 1 сохраняется как `eeat_details` и числом не считается. Значения NaN, Infinity, вне 0…100, нечисловые и несогласованные `status`/`ff_score` отвергаются: событие не попадает в историю. История отчёта (`aggregates.ff_score`) показывает `status`, `formula_version`, `eeat_score` каждой записи и `insufficient_count` — число пересчётов без полного балла.
 
 ### Потребитель: API проектов и панели (api_gateway)
 
-Код: `services/api_gateway/score_view.py`. Блок `ffScore` в `GET /api/projects` и `GET /api/projects/{id}`: `total` (число или `null`), `status` (`complete | insufficient_data | legacy_estimated`), `formulaVersion`, `heuristic`, `legacyEstimated`, `freshness` / `familiarity` / `quality` (число или `null`; у новой формулы берётся `score` доступного компонента), `partial`, `coverage`, `timestamp`. Недоступное значение остаётся `null`, нулём не заменяется. `GET /api/dashboard/stats`: `avgFFScore` — среднее последних баллов проектов только со статусом `complete` (оценочные `legacy_estimated` и `null` не участвуют), `ffScoreProjects` — число учтённых проектов; без таких проектов `avgFFScore = null`.
+Код: `services/api_gateway/score_view.py`. Блок `ffScore` в `GET /api/projects` и `GET /api/projects/{id}`: `total` (число или `null`), `status` (`complete | insufficient_data | legacy_estimated`), `formulaVersion`, `heuristic`, `legacyEstimated`, `freshness` / `familiarity` / `quality` (число или `null`; у новой формулы берётся `score` доступного компонента), `partial`, `coverage`, `timestamp`. С AL-10 у строк новой формулы добавлены `scoreId`, `inputs` (девять входов в порядке формулы: `name`, `value`, `unit`, `availability`, `counted`, `source`, `observedAt`, `reason`), `componentDetails` (`status`, `weight`, `inputs`, `missingInputs`, `missingReasons`), `weights`, `thresholds`, `mode`, `note`. `counted = false` означает, что значение (оценка, прокси, тест, образец) показано, но в полный балл не входит. У строк `legacy_estimated` этих полей нет: старые оценки не выдаются за наблюдения. Порога «устаревших данных» нет: свежесть показана датами `observedAt` и `timestamp`, вывод о давности остаётся за читателем. Недоступное значение остаётся `null`, нулём не заменяется. `GET /api/dashboard/stats`: `avgFFScore` — среднее последних баллов проектов только со статусом `complete` (оценочные `legacy_estimated` и `null` не участвуют), `ffScoreProjects` — число учтённых проектов; без таких проектов `avgFFScore = null`.
 
 ### Данные Search Console и внешние ссылки
 
@@ -146,6 +146,8 @@ Reporting получает итоговые clicks, impressions, CTR и average 
 Откат отказывает без изменений, если есть строки с `NULL`-баллом (NOT NULL восстановить нельзя) или сохранённые версии предложений (откат стёр бы историю). Схема зеркалируется в `database/init_schema.sql`, `database/models.py` и `scripts/migration_policy.py` (`CORE_TABLES`).
 
 ## 6. Проверка
+AL-10: контрольный пример формулы (баллы 78, 67, 80.8 → 74.44) в `test_ff_score_calculator.py`, состав `ffScore` в `test_api_score_transparency.py`, метрики Reporting в `test_reporting_score_metrics.py`. На фронтенде: `ProjectFFScore.test.tsx`, `ffScoreInputs.test.ts` (таблица входов и CSV с экранированием формул).
+
 `tests/unit/test_ff_score_calculator.py`, `test_eeat_analyzer.py`, `test_llm_policy.py`, `test_semantic_proposals.py`, `test_semantic_proposals_extra.py`, `test_semantic_scoring_api.py` входят в профиль `semantic` и работают без сети и БД. `tests/integration/test_semantic_postgres.py` и `test_migrations_postgres.py` требуют PostgreSQL (`TEST_PG_ADMIN_URL`) и без него пропускаются.
 
 ## 7. Известные ограничения

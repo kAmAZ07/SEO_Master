@@ -181,11 +181,14 @@ async def _load_ffscore_history(
         .where(MetricsHistoryRow.created_at <= end_dt)
         .order_by(MetricsHistoryRow.created_at.asc())
     )
-    rows = [row for row in result.scalars().all() if isinstance(row.metrics, dict) and row.metrics.get("ff_score") is not None]
+    all_rows = [row for row in result.scalars().all() if isinstance(row.metrics, dict)]
+    rows = [row for row in all_rows if row.metrics.get("ff_score") is not None]
     scores = [float(row.metrics.get("ff_score")) for row in rows]
     latest = rows[-1] if rows else None
     return {
         "count": len(scores),
+        "insufficient_count": sum(1 for row in all_rows if row.metrics.get("status") == "insufficient_data"),
+        "latest_formula_version": None if latest is None else latest.metrics.get("formula_version"),
         "first": scores[0] if scores else None,
         "latest": scores[-1] if scores else None,
         "delta": None if len(scores) < 2 else round(scores[-1] - scores[0], 4),
@@ -197,6 +200,9 @@ async def _load_ffscore_history(
                 "created_at": row.created_at.isoformat(),
                 "ff_score": row.metrics.get("ff_score"),
                 "components": row.metrics.get("components"),
+                "status": row.metrics.get("status"),
+                "formula_version": row.metrics.get("formula_version"),
+                "eeat_score": row.metrics.get("eeat_score"),
             }
             for row in rows
         ],

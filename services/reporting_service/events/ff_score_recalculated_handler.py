@@ -6,6 +6,7 @@ from sqlalchemy import select
 from services.reporting_service.config import settings
 from services.reporting_service.db.session import get_session
 from services.reporting_service.db.models import MetricsHistoryRow
+from services.reporting_service.events.score_metrics import score_metrics
 from services.event_resilience import (
     ResilientConsumerConfig,
     declare_resilient_queue,
@@ -20,16 +21,12 @@ async def _handle_event(event: dict) -> None:
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else event
     project_id = payload.get("project_id")
     root_url = payload.get("root_url") or ""
-    ff_score = payload.get("ff_score")
-    ff_score_id = payload.get("ff_score_id")
-    components = payload.get("components") or {}
-    inputs = payload.get("inputs") or {}
-    eeat = payload.get("eeat") or {}
     event_id = event.get("event_id")
     if not event_id:
         raise ValueError("event_id is required for FFScoreRecalculated processing")
 
     metric_id = str(event_id)
+    metrics = score_metrics(payload, metric_id)
 
     async with get_session() as session:
         existing = await session.execute(select(MetricsHistoryRow).where(MetricsHistoryRow.metric_id == metric_id))
@@ -41,14 +38,7 @@ async def _handle_event(event: dict) -> None:
                 project_id=project_id,
                 root_url=root_url,
                 created_at=datetime.now(timezone.utc),
-                metrics={
-                    "ff_score": ff_score,
-                    "components": components,
-                    "inputs": inputs,
-                    "eeat": eeat,
-                    "event_id": event_id,
-                    "ff_score_id": ff_score_id,
-                },
+                metrics=metrics,
             )
         )
         await session.commit()

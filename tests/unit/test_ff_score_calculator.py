@@ -384,3 +384,34 @@ def test_freshness_inputs_saturate_instead_of_leaving_the_scale():
     assert stale["components"]["freshness"]["score"] == 0.0
     fast = calculate_ff_score(_full(freshness_days_since_update=0, serp_shift=-50.0, link_velocity=100.0))
     assert fast["components"]["freshness"]["score"] == 100.0
+
+
+_AL10_STAMP = "2026-11-30T10:00:00Z"
+
+
+
+
+def _al10_readings(**overrides):
+    base = {
+        "freshness_days_since_update": make_reading("freshness_days_since_update", 18, source="crawl"),
+        "serp_shift": make_reading("serp_shift", -2.0, source="serp"),
+        "link_velocity": make_reading("link_velocity", 3.0, source="links"),
+        "semantic_distance": make_reading("semantic_distance", 30.0, availability="derived", source="semantic_analysis", observed_at=_AL10_STAMP),
+        "keyword_coverage": make_reading("keyword_coverage", 60.0, availability="derived", source="semantic_analysis", observed_at=_AL10_STAMP),
+        "eeat_score": make_reading("eeat_score", 70.0, availability="derived", source="eeat_v1"),
+        "cwv_grade": make_reading("cwv_grade", "good", availability="measured", source="audit_summary"),
+        "broken_links_count": make_reading("broken_links_count", 2, availability="derived", source="audit_findings"),
+        "schema_errors_count": make_reading("schema_errors_count", 1, availability="derived", source="audit_findings"),
+    }
+    base.update(overrides)
+    return base
+
+
+def test_control_example_reproduces_formula():
+    result = calculate_ff_score(_al10_readings())
+    # freshness: 0.5*90 + 0.3*70 + 0.2*60 = 78; familiarity: 0.5*70 + 0.3*60 + 0.2*70 = 67;
+    # quality: 90 - 12*0.6 - 5*0.4 = 80.8; итог: 0.3*78 + 0.4*67 + 0.3*80.8 = 74.44
+    assert result["components"]["freshness"]["score"] == 78.0
+    assert result["components"]["familiarity"]["score"] == 67.0
+    assert result["components"]["quality"]["score"] == 80.8
+    assert result["ff_score"] == 74.44

@@ -7,6 +7,28 @@ export interface FFScorePartial {
   [key: string]: unknown
 }
 
+export type FFScoreAvailability = 'measured' | 'provided' | 'derived' | 'estimated' | 'proxy' | 'mock' | 'sample' | 'unavailable'
+
+// Один вход формулы: значение с единицей, источником и временем наблюдения. `counted` — вошёл ли он в полный балл.
+export interface FFScoreInput {
+  name: string
+  value: number | string | null
+  unit: string | null
+  availability: FFScoreAvailability | string
+  counted: boolean
+  source: string | null
+  observedAt: string | null
+  reason: string | null
+}
+
+export interface FFScoreComponentDetails {
+  status: 'available' | 'unavailable' | null
+  weight: number | null
+  inputs: string[]
+  missingInputs: string[]
+  missingReasons: Record<string, string>
+}
+
 // Полный балл и компоненты бывают null: недоступное значение не заменяется нулём.
 export interface FFScore {
   total: number | null
@@ -19,6 +41,12 @@ export interface FFScore {
   quality: number | null
   partial?: FFScorePartial | null
   coverage?: Record<string, unknown> | null
+  scoreId?: string
+  inputs?: FFScoreInput[]
+  componentDetails?: Record<'freshness' | 'familiarity' | 'quality', FFScoreComponentDetails>
+  weights?: Record<string, number> | null
+  thresholds?: Record<string, number> | null
+  note?: string | null
   timestamp: string
 }
 

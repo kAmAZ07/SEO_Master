@@ -1,5 +1,6 @@
 import type { FFScore } from '../../types/dashboard'
 import { describeFFScore } from '../../utils/ffScore'
+import { availabilityLabel, downloadFFScoreCsv, formatInputValue, inputLabel } from '../../utils/ffScoreInputs'
 import Card from '../ui/Card'
 
 const COMPONENTS: Array<{ key: 'freshness' | 'familiarity' | 'quality'; label: string }> = [
@@ -7,6 +8,8 @@ const COMPONENTS: Array<{ key: 'freshness' | 'familiarity' | 'quality'; label: s
   { key: 'familiarity', label: 'Известность' },
   { key: 'quality', label: 'Качество' },
 ]
+
+const formatDate = (value: string | null) => (value ? value.slice(0, 10) : 'не указано')
 
 const formatComponent = (value: number | null) => (value === null ? 'нет данных' : `${Math.round(value)}/100`)
 
@@ -38,7 +41,45 @@ const ProjectFFScore = ({ score }: { score?: FFScore | null }) => {
               </p>
             )}
 
+            {score.inputs && score.inputs.length > 0 && (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-sm" aria-label="Входы FF-Score">
+                  <thead>
+                    <tr className="text-xs uppercase tracking-wide text-gray-500">
+                      <th className="py-1 pr-3">Вход</th>
+                      <th className="py-1 pr-3">Значение</th>
+                      <th className="py-1 pr-3">Статус</th>
+                      <th className="py-1 pr-3">Источник</th>
+                      <th className="py-1">Наблюдение</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {score.inputs.map((input) => (
+                      <tr key={input.name} className="border-t border-gray-100">
+                        <td className="py-1 pr-3 text-gray-900">{inputLabel(input.name)}</td>
+                        <td className="py-1 pr-3 text-gray-900">{formatInputValue(input)}</td>
+                        <td className="py-1 pr-3 text-gray-700">{availabilityLabel(input.availability)}</td>
+                        <td className="py-1 pr-3 text-gray-700">{input.source ?? input.reason ?? 'нет'}</td>
+                        <td className="py-1 text-gray-700">{formatDate(input.observedAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             <p className="mt-3 text-xs text-gray-500">Версия формулы: {score.formulaVersion || 'не указана'}</p>
+            <p className="mt-1 text-xs text-gray-500">Рассчитан: {formatDate(score.timestamp)}</p>
+            {score.note && <p className="mt-1 text-xs text-gray-500">{score.note}</p>}
+            {score.inputs && score.inputs.length > 0 && (
+              <button
+                type="button"
+                className="mt-3 text-sm text-blue-700 underline"
+                onClick={() => downloadFFScoreCsv(score, `ff-score-${score.scoreId ?? 'latest'}.csv`)}
+              >
+                Скачать CSV
+              </button>
+            )}
           </>
         )}
       </section>

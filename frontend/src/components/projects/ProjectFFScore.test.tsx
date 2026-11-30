@@ -40,4 +40,20 @@ describe('ProjectFFScore', () => {
     render(<ProjectFFScore score={undefined} />)
     expect(screen.getByText('FF-Score не рассчитан')).toBeInTheDocument()
   })
+
+  it('показывает входы с единицами, статусом, источником и датой наблюдения', () => {
+    const inputs = [
+      { name: 'keyword_coverage', value: 40, unit: 'percent', availability: 'derived', counted: true, source: 'semantic_analysis', observedAt: '2026-11-29T08:00:00Z', reason: null },
+      { name: 'cwv_grade', value: 'good', unit: 'grade', availability: 'proxy', counted: false, source: 'audit_summary', observedAt: null, reason: 'inp_missing_fid_used' },
+      { name: 'link_velocity', value: null, unit: 'links_per_period', availability: 'unavailable', counted: false, source: null, observedAt: null, reason: 'not_provided' },
+    ]
+    render(<ProjectFFScore score={score({ inputs, note: 'Эвристическая оценка приложения' })} />)
+    const table = screen.getByRole('table', { name: 'Входы FF-Score' })
+    expect(within(table).getByText('40 %')).toBeInTheDocument()
+    expect(within(table).getByText('2026-11-29')).toBeInTheDocument()
+    expect(within(table).getByText('прокси, не входит в балл')).toBeInTheDocument()
+    expect(within(table).getByText('нет данных', { selector: 'td:nth-child(2)' })).toBeInTheDocument()
+    expect(screen.getByText('Рассчитан: 2026-11-10')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Скачать CSV' })).toBeInTheDocument()
+  })
 })

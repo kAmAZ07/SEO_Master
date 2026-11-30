@@ -1,5 +1,17 @@
 # ?????? overlay ? docker-compose.yml; ????????? ? dotenv ?? ???????????.
 services:
+  database-migrate:
+    profiles: [migration]
+    build: {context: ., dockerfile: services/management_service/Dockerfile}
+    command: [python, -B, -m, services.management_service.migrations.local]
+    environment:
+      LOCAL_POSTGRES_OWNER_PASSWORD: ${POSTGRES_PASSWORD:?bootstrap required}
+      LOCAL_POSTGRES_RUNTIME_PASSWORD: ${RUNTIME_DATABASE_PASSWORD:?bootstrap required}
+    networks: [database]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck: {disable: true}
   api-gateway:
     environment:
       ENVIRONMENT: development

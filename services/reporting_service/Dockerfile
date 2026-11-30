@@ -11,6 +11,7 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r
 COPY services/reporting_service /app/services/reporting_service
 COPY services/project_integrations /app/services/project_integrations
 COPY services/event_resilience.py /app/services/event_resilience.py
+COPY shared/schema_state.py /app/shared/schema_state.py
 
 ENV PYTHONPATH=/app
 RUN groupadd --gid 10001 appuser && useradd --uid 10001 --gid appuser --no-create-home appuser

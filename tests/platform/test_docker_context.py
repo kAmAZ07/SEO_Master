@@ -101,6 +101,8 @@ class DockerContextTests(unittest.TestCase):
             "locks/management.txt",
             "config/",
             "database/",
+            "scripts/migration_context.py",
+            "scripts/migration_policy.py",
             "shared/",
             "services/management_service/",
             "services/project_integrations/",

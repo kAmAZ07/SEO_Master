@@ -133,7 +133,6 @@ services:
     environment:
       REPORTING_PORT: 8003
       REPORTING_DATABASE_URL: postgresql+asyncpg://seo_runtime:${RUNTIME_DATABASE_PASSWORD:?bootstrap required}@postgres:5432/seo_local
-      REPORTING_AUTO_CREATE_TABLES: 'false'
       REPORTING_REDIS_URL: redis://:${REDIS_PASSWORD:?bootstrap required}@redis:6379/0
       REPORTING_RABBITMQ_URL: amqp://seo_local:${RABBITMQ_PASSWORD:?bootstrap required}@rabbitmq:5672//
       MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:?bootstrap required}
@@ -214,11 +213,11 @@ services:
     <<: *python
     build: *management-build
     environment: *management-environment
-    command: [celery, -A, 'services.management_service.tasks.celery_app:celery_app', beat, --loglevel=INFO, --schedule=/tmp/management-celerybeat-schedule, --pidfile=/tmp/management-celerybeat.pid]
+    command: [celery, -A, 'services.management_service.tasks.celery_app:celery_app', beat, --loglevel=INFO, '--scheduler=services.management_service.tasks.beat_readiness:ReadyScheduler', --max-interval=10, --schedule=/tmp/management-celerybeat-schedule, --pidfile=/tmp/management-celerybeat.pid]
     depends_on:
       management-worker: {condition: service_healthy}
     healthcheck:
-      test: [CMD, celery, -A, 'services.management_service.tasks.celery_app:celery_app', status, --timeout=5]
+      test: [CMD, python, -m, services.management_service.tasks.beat_readiness]
       interval: 30s
       timeout: 10s
       retries: 3

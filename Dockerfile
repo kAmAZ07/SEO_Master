@@ -14,6 +14,8 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r
 
 COPY config/ ./config/
 COPY database/ ./database/
+COPY scripts/migration_context.py ./scripts/
+COPY scripts/migration_policy.py ./scripts/
 COPY shared/ ./shared/
 COPY services/management_service/ ./services/management_service/
 COPY services/project_integrations/ ./services/project_integrations/

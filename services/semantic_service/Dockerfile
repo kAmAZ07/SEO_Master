@@ -10,6 +10,7 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r
 
 COPY services/semantic_service /app/services/semantic_service
 COPY services/event_resilience.py /app/services/event_resilience.py
+COPY shared/schema_state.py /app/shared/schema_state.py
 
 ENV PYTHONPATH=/app
 RUN groupadd --gid 10001 appuser && useradd --uid 10001 --gid appuser --no-create-home appuser

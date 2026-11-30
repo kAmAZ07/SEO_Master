@@ -1,4 +1,4 @@
-"""Единые локальные команды; запуск стека закрыт до миграционного gate AR-3."""
+"""Единые локальные команды и запуск dev-стека с проверкой миграций."""
 
 import argparse
 import base64
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from typing import Literal
 
@@ -20,6 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 Mode = Literal["dev", "prod"]
 ComposeAction = Literal["config", "build", "down"]
 BACKEND_PROFILES = ("management", "client", "api", "audit", "semantic", "reporting", "tilda")
+REQUIRED_BROKER_QUEUES = frozenset((
+    "audit.task_created", "semantic.crawl_completed", "semantic.task_created",
+    "reporting.ffscore_recalculated", "management.crawl_completed",
+    "management.ffscore_recalculated", "management.hitl_approved",
+))
 SECRET_NAMES = (
     "POSTGRES_PASSWORD", "RUNTIME_DATABASE_PASSWORD", "REDIS_PASSWORD", "RABBITMQ_PASSWORD",
     "JWT_SECRET_KEY", "INTERNAL_API_KEY", "MANAGEMENT_EXECUTOR_API_KEY", "TILDA_INTERNAL_API_KEY",
@@ -214,19 +220,25 @@ def load_configuration(root: Path, mode: Mode, *, _allow_missing_upgrade_keys: b
     )
 
 
-def build_compose_command(
+def _compose_prefix(
     root: Path, environment_file: Path, project_name: str,
-    mode: Mode, action: str,
+    mode: Mode,
 ) -> list[str]:
     validate_project_name(project_name, mode)
-    if action not in ("config", "build", "down"):
-        raise ValueError("Compose-действие не разрешено")
-    command = [
+    return [
         "docker", "compose", "--project-directory", str(root),
         "--env-file", str(environment_file), "--project-name", project_name,
         "--file", str(root / "docker-compose.yml"),
         "--file", str(root / f"docker-compose.{mode}.yml"),
     ]
+
+
+def build_compose_command(
+    root: Path, environment_file: Path, project_name: str, mode: Mode, action: str,
+) -> list[str]:
+    if action not in ("config", "build", "down"):
+        raise ValueError("Compose-действие не разрешено")
+    command = _compose_prefix(root, environment_file, project_name, mode)
     return [*command, action, "--quiet"] if action == "config" else [*command, action]
 
 
@@ -267,6 +279,40 @@ def require_local_docker() -> None:
     )
     if information.stdout.strip() != "linux":
         raise ValueError("Требуется локальный Linux Docker daemon")
+
+
+def _wait_for_broker_consumers(command: list[str], root: Path) -> bool:
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        result = subprocess.run(
+            [*command, "exec", "--no-TTY", "rabbitmq", "rabbitmqctl", "-q", "list_queues", "name", "consumers"],
+            cwd=root, env=build_environment(), capture_output=True, text=True, timeout=10, check=False,
+        )
+        consumers = {parts[0] for line in result.stdout.splitlines()
+                     if len(parts := line.split()) == 2 and parts[1].isascii()
+                     and parts[1].isdigit() and int(parts[1]) > 0}
+        if result.returncode == 0 and REQUIRED_BROKER_QUEUES <= consumers:
+            return True
+        time.sleep(1)
+    return False
+
+
+def start_local(root: Path, configuration: Configuration) -> int:
+    command = _compose_prefix(root, configuration.environment_file, configuration.project_name, "dev")
+    stages = (
+        ("LOCAL_POSTGRES_NOT_READY", ["up", "--wait", "--wait-timeout", "90", "postgres"]),
+        ("LOCAL_MIGRATION_FAILED", ["run", "--rm", "--no-deps", "--build", "database-migrate"]),
+        ("LOCAL_STACK_NOT_READY", ["up", "--build", "--wait", "--wait-timeout", "180"]),
+    )
+    for code, arguments in stages:
+        if run_checked([*command, *arguments], root, quiet=True):
+            print(code, file=sys.stderr)
+            return 2
+    if not _wait_for_broker_consumers(command, root):
+        print("LOCAL_EVENT_CONSUMERS_NOT_READY", file=sys.stderr)
+        return 2
+    print("LOCAL_STACK_READY")
+    return 0
 
 
 def copy_frontend(root: Path, destination: Path) -> None:
@@ -395,12 +441,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("dev", "prod"), default="dev")
     parser.add_argument("--php", default="php")
     arguments = parser.parse_args(argv)
-    if arguments.action in ("up", "e2e"):
+    if arguments.action == "e2e":
         print(
-            "MIGRATION_GATE_BLOCKED: startup DDL ещё не заменён проверенными миграциями "
-            "AR-3; запуск и E2E закрыты. Схема и данные не изменены.",
+            "MIGRATION_GATE_BLOCKED: сквозной E2E всего стека ещё не подключён. "
+            "Изолированный браузерный сценарий согласования описан в docs/TESTING.md.",
             file=sys.stderr,
         )
+        return 2
+    if arguments.action == "up" and arguments.mode != "dev":
+        print("LOCAL_START_DEV_ONLY", file=sys.stderr)
         return 2
     try:
         mode = validate_mode(arguments.mode)
@@ -416,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
                 ROOT, configuration.environment_file, configuration.project_name, mode, "config",
             ), ROOT, quiet=True)
         require_local_docker()
+        if arguments.action == "up":
+            return start_local(ROOT, configuration)
         action: ComposeAction = "build" if arguments.action == "build" else "down"
         return run_checked(build_compose_command(
             ROOT, configuration.environment_file, configuration.project_name, mode, action,

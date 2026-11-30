@@ -86,7 +86,7 @@ python -m services.management_service.migrations.runner upgrade --url-env MANAGE
 
 `init_db` теперь выполняет только SELECT-проверки head, наличия шести таблиц/административного состояния и включённых защитных триггеров. Фактическое разрешение неуточнённых имён должно указывать на те же public-таблицы; shadow tables вызывают отказ. Runtime engine задаёт `search_path=pg_catalog,public,pg_temp`. Затем проверяется runtime-роль: superuser/CREATEDB/CREATEROLE, CREATE public/database, владение Management-таблицами и членство в роли-владельце (включая NOINHERIT) запрещены; это относится и к version/state. Readiness использует ту же проверку, поэтому доступность соединения сама по себе не означает готовность. `drop_db`/`reset_db` отказывают до подключения. Схема и роли не создаются при старте.
 
-Runner не создаёт роли и не выдаёт runtime grants; администратор отдельного стенда заранее готовит владельца миграций и минимальные DML/SELECT-права runtime, включая чтение version/state. Это **не завершение общего AR-3**: canonical FK, Core/client migrations, grants всего стека и startup DDL других сервисов остаются открытыми. Рабочая БД этим изменением не затрагивается, `up/e2e` остаются закрыты.
+Management runner получает готовую роль и подключение. В локальном Compose роли готовит отдельный подготовитель БД. На другом стенде администратор заранее выдаёт минимальные DML/SELECT-права runtime, включая чтение version/state. Порядок запуска см. в [PLATFORM.md](PLATFORM.md).
 
 ## Канонический FK и перенос legacy-данных
 
@@ -98,7 +98,7 @@ Canonical revision — `20261109_002_canonical`; полный Management head �
 
 **Legacy transfer намеренно закрыт:** любая строка в шести Management-таблицах останавливает canonical revision с `MANAGEMENT_CANONICAL_LEGACY_REVIEW_REQUIRED`. Совпавший host, AL-4 `matched` и даже равный UUID не доказывают владельца старой строки. Строки, signed snapshots/hashes и ID не переписываются; отказ откатывает весь запущенный upgrade. Для технического legacy checkpoint CLI допускает `--target 20261109_001_hitl_ledger`; вывод — `MANAGEMENT_LEDGER_READY_APPLICATION_BLOCKED`. Приложение принимает только новый head: checkpoint не открывает startup. Безопасный перенос непустой установки требует отдельной проверенной карты владельцев/workspaces и правил сохранения/инвалидации истории; автоматического переноса без такой карты нет.
 
-Downgrade canonical revision допускается только без задач/approvals/changelog/history/outbox; наличие данных даёт `MANAGEMENT_CANONICAL_DOWNGRADE_WOULD_LOSE_BINDING`. Он не создаёт shadow projects ради отката. Новый head/readiness проверяет canonical FK и защитный legacy trigger. Migrations role нужны USAGE и REFERENCES на Core project table, не владение или ALTER Core. Runtime grants и startup DDL других сервисов по-прежнему требуют AR-3; общие `up/e2e` закрыты.
+Downgrade canonical revision допускается только при пустых задачах, approvals, changelog, history и outbox. Наличие данных даёт `MANAGEMENT_CANONICAL_DOWNGRADE_WOULD_LOSE_BINDING`. Head/readiness проверяет canonical FK и защитный legacy trigger. Для отдельной Management migration role достаточно USAGE и REFERENCES на Core project table.
 
 Для существующего CRLF-файла `interlinkgenerator.py` добавлен точечный whitespace-атрибут: CR распознаётся как часть EOL, проверки trailing spaces/EOF и space-before-tab сохранены. Файл и весь checkout не перенормализовывались.
 

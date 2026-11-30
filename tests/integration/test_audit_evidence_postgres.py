@@ -79,9 +79,10 @@ def test_competing_finalizers_preserve_one_persisted_snapshot(monkeypatch):
         asyncio.run(scenario(database))
 
 
-def test_audit_and_semantic_initializers_only_read_migrated_schema(monkeypatch):
+def test_audit_semantic_and_reporting_initializers_only_read_migrated_schema(monkeypatch):
     from sqlalchemy import event
     from services.audit_service.db import session as audit_db
+    from services.reporting_service.db import session as reporting_db
     from services.semantic_service.db import session as semantic_db
     from services.event_resilience import ensure_event_tracking_tables
 
@@ -91,7 +92,8 @@ def test_audit_and_semantic_initializers_only_read_migrated_schema(monkeypatch):
         role, password = "ar4_source_" + uuid4().hex[:12], secrets.token_hex(32)
         database.run(f'CREATE ROLE "{role}" LOGIN PASSWORD :password NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE', password=password)
         try:
-            database.run(f'GRANT USAGE ON SCHEMA public,audit_schema,semantic_schema TO "{role}"; GRANT SELECT ON ALL TABLES IN SCHEMA public,audit_schema,semantic_schema TO "{role}"')
+            schemas = "public,audit_schema,semantic_schema,reporting_schema"
+            database.run(f'GRANT USAGE ON SCHEMA {schemas} TO "{role}"; GRANT SELECT ON ALL TABLES IN SCHEMA {schemas} TO "{role}"')
             async def check():
                 url = make_url(database.async_url).set(username=role, password=password)
                 engine = create_async_engine(url, hide_parameters=True)
@@ -101,12 +103,18 @@ def test_audit_and_semantic_initializers_only_read_migrated_schema(monkeypatch):
                 event.listen(engine.sync_engine, "before_cursor_execute", record)
                 monkeypatch.setattr(audit_db, "_engine", engine)
                 monkeypatch.setattr(semantic_db, "_engine", engine)
+                monkeypatch.setattr(reporting_db, "_engine", engine)
                 try:
                     await audit_db.init_db()
                     await semantic_db.init_db()
+                    await reporting_db.init_db()
                     async with engine.connect() as conn:
                         await ensure_event_tracking_tables(conn)
                     assert statements and all(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+                    database.run("ALTER TABLE reporting_schema.reports RENAME TO missing_reports_fixture")
+                    with pytest.raises(RuntimeError, match="^RUNTIME_SCHEMA_NOT_READY$"):
+                        await reporting_db.init_db()
+                    assert database.scalar("SELECT to_regclass('reporting_schema.reports') IS NULL")
                 finally:
                     await engine.dispose()
             asyncio.run(check())

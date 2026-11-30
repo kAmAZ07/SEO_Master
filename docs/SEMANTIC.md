@@ -146,7 +146,7 @@ Reporting получает итоговые clicks, impressions, CTR и average 
 Откат отказывает без изменений, если есть строки с `NULL`-баллом (NOT NULL восстановить нельзя) или сохранённые версии предложений (откат стёр бы историю). Схема зеркалируется в `database/init_schema.sql`, `database/models.py` и `scripts/migration_policy.py` (`CORE_TABLES`).
 
 ## 6. Проверка
-`tests/unit/test_score_transparency.py` (AL-10): контрольный пример формулы (баллы 78, 67, 80.8 → 74.44), состав `ffScore` в API Gateway, Reporting-метрики. На фронтенде: `ProjectFFScore.test.tsx`, `ffScoreInputs.test.ts` (таблица входов и CSV с экранированием формул).
+AL-10: контрольный пример формулы (баллы 78, 67, 80.8 → 74.44) в `test_ff_score_calculator.py`, состав `ffScore` в `test_api_score_transparency.py`, метрики Reporting в `test_reporting_score_metrics.py`. На фронтенде: `ProjectFFScore.test.tsx`, `ffScoreInputs.test.ts` (таблица входов и CSV с экранированием формул).
 
 `tests/unit/test_ff_score_calculator.py`, `test_eeat_analyzer.py`, `test_llm_policy.py`, `test_semantic_proposals.py`, `test_semantic_proposals_extra.py`, `test_semantic_scoring_api.py` входят в профиль `semantic` и работают без сети и БД. `tests/integration/test_semantic_postgres.py` и `test_migrations_postgres.py` требуют PostgreSQL (`TEST_PG_ADMIN_URL`) и без него пропускаются.
 

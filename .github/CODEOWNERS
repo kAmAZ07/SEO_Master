@@ -24,6 +24,7 @@
 /tests/unit/test_api_gateway_auth.py @sshpv
 /tests/unit/test_api_gateway_error_headers.py @sshpv
 /tests/unit/test_api_gateway_protected_routes_layout.py @sshpv
+/tests/unit/test_api_score_transparency.py @sshpv
 /tests/unit/test_audit_task_created_handler.py @sshpv
 /tests/unit/test_audit_top_findings.py @sshpv
 /tests/unit/test_csv_exporter.py @sshpv
@@ -36,6 +37,7 @@
 /tests/unit/test_semantic_scoring_api.py @sshpv
 /tests/unit/test_meta_checker.py @sshpv
 /tests/unit/test_metrics_calculator.py @sshpv
+/tests/unit/test_reporting_score_metrics.py @sshpv
 /tests/unit/test_netpolicy.py @sshpv
 /tests/unit/test_project_integrations_service.py @sshpv
 /tests/unit/test_google_auth.py @sshpv

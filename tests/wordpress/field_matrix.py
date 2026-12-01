@@ -1,13 +1,15 @@
 """Actual installed ZIP: CMS field/rollback/public HTML, not browser approval E2E."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 import time
+from unittest.mock import patch
 from uuid import uuid4
 
 from services.client_api_gateway.public_verifier import PublicPageReader
-from services.client_api_gateway.wordpress_v2 import WordPressV2
+from services.client_api_gateway.wordpress_v2 import WordPressV2, verify_signed
 from services.semantic_service.proposals.model import ExternalEntity
-from shared.hitl_execution import ExecutionRequest, WordPressBinding, bind_proposal_hash, make_command
+from shared.hitl_execution import ExecutionError, ExecutionRequest, WordPressBinding, bind_proposal_hash, make_command
 from shared.hitl_rollback import bind_rollback_hash, make_rollback_command
 from shared.hitl_verification import json_value
 from shared.netpolicy import NetPolicy, SafeHttpClient
@@ -15,6 +17,101 @@ from tests.fixtures.management_proposal import PROJECT_ID, TASK_ID, management_p
 from tests.wordpress.native import NativeWordPress
 
 META = {'title': '_seo_master_meta_title', 'description': '_seo_master_meta_description', 'jsonld': '_seo_master_schema_jsonld'}
+
+
+async def run_heading_snapshot(wp: NativeWordPress, target: WordPressV2, backend, resolver) -> None:
+    reader = PublicPageReader(http=SafeHttpClient(policy=NetPolicy(allow_private_hosts=frozenset({'wordpress.test'})),
+                                                 resolver=resolver, network_backend=backend))
+    theme = wp.php("echo get_stylesheet();")
+    wp.php("switch_theme('twentytwentyfive');")
+    ledger_count = "global $wpdb; echo (int)$wpdb->get_var('SELECT COUNT(*) FROM '.$wpdb->prefix.'seo_master_operations_v2');"
+    original_operations = wp.php(ledger_count)
+    heading = ('<!-- wp:heading {"level":1,"className":"seo-master-managed-h1"} -->\n'
+               '<h1 class="wp-block-heading seo-master-managed-h1">Цена &amp; «качество»</h1>\n'
+               '<!-- /wp:heading -->')
+    content = '<!-- wp:paragraph --><p>Соседний блок</p><!-- /wp:paragraph -->\n' + heading
+    try:
+        entity = int(wp.php("echo wp_insert_post(wp_slash(" + php_value({
+            "post_type": "page", "post_status": "publish", "post_name": "managed-heading",
+            "post_title": "Title from WordPress", "post_content": content,
+        }) + "));"))
+        url = wp.php(f"echo get_permalink({entity});")
+        payload = {"project_id": PROJECT_ID, "site_id": wp.site_id, "entity_id": entity,
+                   "target_url": url, "challenge": "a" * 64}
+        route = "/seo-master/v2/target-bound/heading-snapshot"
+        result = await target.call(route, payload)
+        verify_signed(result, wp.receipt_secret)
+        assert result["kind"] == "heading_snapshot_v1" and result["challenge"] == payload["challenge"]
+        assert result["target_url"] == url and result["entity_id"] == entity
+        assert result["heading"] == "Цена & «качество»"
+        assert result["post_content_sha256"] == sha256(content.encode()).hexdigest()
+        observed = await target.heading_snapshot(entity, url)
+        assert observed.heading == result["heading"] and observed.post_content_sha256 == result["post_content_sha256"]
+        public = await reader.read(url)
+        assert public.facts is not None and observed.heading in public.facts.h1
+        with patch.object(target, "call", return_value=result):
+            try:
+                await target.heading_snapshot(entity, url)
+            except ExecutionError as exc:
+                assert str(exc) == "cms_heading_snapshot_invalid"
+            else:
+                raise AssertionError("Replayed heading snapshot was accepted")
+
+        async def forged(_route, fresh_request):
+            return {**result, "challenge": fresh_request["challenge"], "heading": "Untrusted"}
+
+        with patch.object(target, "call", side_effect=forged):
+            try:
+                await target.heading_snapshot(entity, url)
+            except ExecutionError as exc:
+                assert str(exc) == "cms_signature_invalid"
+            else:
+                raise AssertionError("Altered heading snapshot was accepted")
+        original = await target.call("/seo-master/v2/snapshot", {
+            "project_id": PROJECT_ID, "site_id": wp.site_id, "entity_id": entity,
+        })
+        assert set(original["snapshot"]["fields"]) == set(META)
+        assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == content
+
+        async def reject(data, error_code):
+            try:
+                await target.call(route, data)
+            except ExecutionError as exc:
+                assert str(exc).endswith(":" + error_code), str(exc)
+            else:
+                raise AssertionError("Unexpected heading snapshot")
+
+        await reject({**payload, "target_url": "http://wordpress.test/other/"}, "target_url_conflict")
+        await reject({**payload, "project_id": str(uuid4())}, "scope_mismatch")
+        await reject({**payload, "site_id": str(uuid4())}, "scope_mismatch")
+        for case, invalid in {
+            "duplicate": heading + "\n" + heading,
+            "nested": '<!-- wp:group --><div class="wp-block-group">' + heading + '</div><!-- /wp:group -->',
+            "formatting": heading.replace("Цена &amp; «качество»", "<em>Цена</em>"),
+            "wrong-level": heading.replace('{"level":1,', '{"level":2,'),
+            "missing-close": heading.removesuffix('<!-- /wp:heading -->'),
+            "unmarked": '<h1>Unmanaged heading</h1>',
+        }.items():
+            # The editor repairs malformed blocks on save. Exercise the exact historical bytes.
+            stored = wp.php("global $wpdb; $wpdb->update($wpdb->posts, ['post_content'=>" + php_value(invalid)
+                            + f"], ['ID'=>{entity}]); echo hash('sha256', get_post_field('post_content',{entity},'raw'));")
+            assert stored == sha256(invalid.encode()).hexdigest(), case
+            try:
+                await reject(payload, "unsupported_managed_heading")
+            except AssertionError as exc:
+                raise AssertionError(f"Managed heading denial failed for {case}") from exc
+        wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(heading) + "]));")
+        # A separate request loads this fixture hook inside the WordPress process.
+        wp.php("file_put_contents(WPMU_PLUGIN_DIR.'/fixture-heading-theme.php', "
+               "'<?php add_filter(\"stylesheet\", static fn() => \"unknown-theme\");');")
+        try:
+            await reject(payload, "unsupported_managed_heading")
+        finally:
+            wp.php("unlink(WPMU_PLUGIN_DIR.'/fixture-heading-theme.php');")
+        assert wp.php(ledger_count) == original_operations
+    finally:
+        wp.php("switch_theme(" + php_value(theme) + ");")
+    print("PASS AR-12 signed heading snapshot: exact Gutenberg block, URL, text, bytes, unsupported shape and theme")
 
 
 async def run_field_matrix(wp: NativeWordPress, target: WordPressV2, binding: WordPressBinding, backend, resolver) -> None:

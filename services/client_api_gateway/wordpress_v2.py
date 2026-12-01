@@ -6,7 +6,7 @@ import json
 import re
 import secrets
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from shared.cms_http import CMSHttpClient
 from shared.hitl_execution import ExecutionError, WordPressBinding, canonical, digest, snapshot, validate_receipt
@@ -37,6 +37,11 @@ def verify_signed(value: dict[str, Any], secret: str) -> None:
     expected = hmac.new(key, ("SEO-MASTER-RECEIPT-V2\n" + canonical(unsigned)).encode(), hashlib.sha256).hexdigest()
     if not isinstance(signature, str) or not hmac.compare_digest(signature, expected):
         raise ExecutionError("cms_signature_invalid")
+
+
+class HeadingSnapshot(NamedTuple):
+    heading: str
+    post_content_sha256: str
 
 
 class WordPressV2:
@@ -98,6 +103,31 @@ class WordPressV2:
         if result.get("digest") != digest(before):
             raise ExecutionError("cms_snapshot_digest_invalid")
         return before
+
+    async def heading_snapshot(self, entity_id: int, target_url: str) -> HeadingSnapshot:
+        if (not isinstance(entity_id, int) or isinstance(entity_id, bool) or not 1 <= entity_id <= 2147483647
+                or not parse_scope(self.binding.base_url).contains(target_url)):
+            raise ExecutionError("managed_cms_target_required")
+        payload = {"project_id": self.project_id, "site_id": self.binding.site_id, "entity_id": entity_id,
+                   "target_url": target_url, "challenge": secrets.token_hex(32)}
+        result = await self.call("/seo-master/v2/target-bound/heading-snapshot", payload)
+        expected = {**payload, "protocol": "seo-master/v2", "kind": "heading_snapshot_v1",
+                    "key_id": self.binding.key_id}
+        heading, content_hash = result.get("heading"), result.get("post_content_sha256")
+        if (set(result) != {*expected, "signature", "heading", "post_content_sha256"}
+                or not isinstance(result["entity_id"], int) or isinstance(result["entity_id"], bool)
+                or any(result[key] != value for key, value in expected.items())
+                or not isinstance(heading, str) or not heading.strip()
+                or re.search(r"[<>\x00-\x1f\x7f]", heading) is not None
+                or not isinstance(content_hash, str) or re.fullmatch(r"[a-f0-9]{64}", content_hash) is None):
+            raise ExecutionError("cms_heading_snapshot_invalid")
+        try:
+            if len(heading.encode("utf-8")) > 512:
+                raise ExecutionError("cms_heading_snapshot_invalid")
+            verify_signed(result, self.receipt_secret)
+        except UnicodeError:
+            raise ExecutionError("cms_heading_snapshot_invalid") from None
+        return HeadingSnapshot(heading=heading, post_content_sha256=content_hash)
 
     async def dry_run(self, record: dict[str, Any]) -> None:
         rollback = record.get("operation_type") == "rollback"

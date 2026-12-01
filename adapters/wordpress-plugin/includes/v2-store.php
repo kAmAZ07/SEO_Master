@@ -2,7 +2,7 @@
 declare(strict_types=1);
 if (!defined('ABSPATH')) { exit; }
 
-final class SM_V2_WPDB_Store implements SM_V2_Target_Store {
+final class SM_V2_WPDB_Store implements SM_V2_Heading_Store {
     private array $tables;
     private bool $in_transaction = false;
     private array $locked_entities = [];
@@ -178,6 +178,39 @@ final class SM_V2_WPDB_Store implements SM_V2_Target_Store {
             throw new SM_V2_Error('unsupported_target_binding', 422);
         }
         $this->database->assert_target_url($entity_id, $url);
+    }
+
+    public function heading_snapshot(int $entity_id): array {
+        $this->require_transaction();
+        if (!isset($this->locked_entities[$entity_id])) { throw new SM_V2_Error('needs_reconciliation', 503); }
+        if (get_template() !== 'twentytwentyfive' || get_stylesheet() !== 'twentytwentyfive') {
+            throw new SM_V2_Error('unsupported_managed_heading', 422);
+        }
+        $rows = $this->query(
+            'SELECT CASE WHEN OCTET_LENGTH(post_content) <= 262144 THEN post_content ELSE NULL END AS post_content FROM %i WHERE ID = ? FOR UPDATE',
+            [$this->tables['posts']], [$entity_id]
+        );
+        $content = $rows[0]['post_content'] ?? null;
+        $marker = 'seo-master-managed-h1';
+        if (!is_string($content) || substr_count($content, $marker) !== 2) {
+            throw new SM_V2_Error('unsupported_managed_heading', 422);
+        }
+        foreach ((new WP_Block_Parser())->parse($content) as $block) {
+            $attributes = $block['attrs'] ?? [];
+            if ($block['blockName'] !== 'core/heading' || ($attributes['className'] ?? null) !== $marker) { continue; }
+            if (count($attributes) !== 2 || ($attributes['level'] ?? null) !== 1 || $block['innerBlocks'] !== [] ||
+                preg_match('~\A<h1 class="wp-block-heading seo-master-managed-h1">([^<]+)</h1>\z~Du',
+                    trim($block['innerHTML']), $match) !== 1 || !str_contains($content, serialize_block($block))) {
+                throw new SM_V2_Error('unsupported_managed_heading', 422);
+            }
+            try {
+                $heading = sm_v2_text(html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), 512);
+            } catch (SM_V2_Error $error) {
+                throw new SM_V2_Error('unsupported_managed_heading', 422);
+            }
+            return ['heading' => $heading, 'post_content_sha256' => hash('sha256', $content)];
+        }
+        throw new SM_V2_Error('unsupported_managed_heading', 422);
     }
 
     public function write_fields(int $entity_id, array $fields): void {

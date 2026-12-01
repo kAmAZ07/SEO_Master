@@ -44,6 +44,11 @@ class HeadingSnapshot(NamedTuple):
     post_content_sha256: str
 
 
+class HeadingDryRun(NamedTuple):
+    before: HeadingSnapshot
+    after: HeadingSnapshot
+
+
 class WordPressV2:
     def __init__(self, project_id: str, binding: WordPressBinding, secret: str, receipt_secret: str, *, http: CMSHttpClient | None = None):
         if (any(re.fullmatch(r"[0-9a-f]{64,128}", value) is None or len(set(value)) < 8 for value in (secret, receipt_secret))
@@ -105,16 +110,38 @@ class WordPressV2:
         return before
 
     async def heading_snapshot(self, entity_id: int, target_url: str) -> HeadingSnapshot:
+        before, _ = await self._request_heading_view(entity_id, target_url)
+        return before
+
+    async def heading_dry_run(self, entity_id: int, target_url: str, before: HeadingSnapshot,
+                              replacement: str) -> HeadingDryRun:
+        observed, after_hash = await self._request_heading_view(entity_id, target_url, change={
+            "before_sha256": before.post_content_sha256, "replacement": replacement,
+        })
+        if (observed != before or after_hash is None
+                or (before.heading == replacement) != (before.post_content_sha256 == after_hash)):
+            raise ExecutionError("cms_heading_dry_run_conflict")
+        return HeadingDryRun(before=observed, after=HeadingSnapshot(replacement, after_hash))
+
+    async def _request_heading_view(self, entity_id: int, target_url: str, *,
+                                    change: dict[str, str] | None = None) -> tuple[HeadingSnapshot, str | None]:
         if (not isinstance(entity_id, int) or isinstance(entity_id, bool) or not 1 <= entity_id <= 2147483647
                 or not parse_scope(self.binding.base_url).contains(target_url)):
             raise ExecutionError("managed_cms_target_required")
         payload = {"project_id": self.project_id, "site_id": self.binding.site_id, "entity_id": entity_id,
-                   "target_url": target_url, "challenge": secrets.token_hex(32)}
-        result = await self.call("/seo-master/v2/target-bound/heading-snapshot", payload)
-        expected = {**payload, "protocol": "seo-master/v2", "kind": "heading_snapshot_v1",
+                   "target_url": target_url, "challenge": secrets.token_hex(32), **(change or {})}
+        route = "heading-dry-run" if change is not None else "heading-snapshot"
+        result = await self.call("/seo-master/v2/target-bound/" + route, payload)
+        expected = {**payload, "protocol": "seo-master/v2", "kind": route.replace("-", "_") + "_v1",
                     "key_id": self.binding.key_id}
         heading, content_hash = result.get("heading"), result.get("post_content_sha256")
-        if (set(result) != {*expected, "signature", "heading", "post_content_sha256"}
+        response_keys = {*expected, "signature", "heading", "post_content_sha256"}
+        after_hash = result.get("expected_post_content_sha256")
+        if change is not None:
+            response_keys.add("expected_post_content_sha256")
+            if not isinstance(after_hash, str) or re.fullmatch(r"[a-f0-9]{64}", after_hash) is None:
+                raise ExecutionError("cms_heading_snapshot_invalid")
+        if (set(result) != response_keys
                 or not isinstance(result["entity_id"], int) or isinstance(result["entity_id"], bool)
                 or any(result[key] != value for key, value in expected.items())
                 or not isinstance(heading, str) or not heading.strip()
@@ -127,7 +154,7 @@ class WordPressV2:
             verify_signed(result, self.receipt_secret)
         except UnicodeError:
             raise ExecutionError("cms_heading_snapshot_invalid") from None
-        return HeadingSnapshot(heading=heading, post_content_sha256=content_hash)
+        return HeadingSnapshot(heading=heading, post_content_sha256=content_hash), after_hash
 
     async def dry_run(self, record: dict[str, Any]) -> None:
         rollback = record.get("operation_type") == "rollback"

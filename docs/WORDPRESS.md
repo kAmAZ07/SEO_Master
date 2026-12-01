@@ -78,6 +78,10 @@ Title/description выводятся через core/Yoast/RankMath filters; б�
 
 Ответ `heading_snapshot_v1` содержит исходные привязки и challenge, `protocol`, `key_id`, `heading`, `post_content_sha256` и `signature`. Хеш относится ко всем сохранённым байтам `post_content`. Client Gateway проверяет подпись и свежий challenge. Этот маршрут доступен для чтения. Для публикации нужны отдельная проверка публичного HTML, одобренная версия и поддержка публикации с откатом. Прежний `/snapshot` возвращает поля title, description и JSON-LD. [Структура блоков WordPress](https://developer.wordpress.org/reference/functions/parse_blocks/)
 
+`POST /seo-master/v2/target-bound/heading-dry-run` добавляет к запросу снимка `before_sha256` и `replacement`. Первый параметр сверяется с текущим хешем, устаревший снимок даёт `precondition_conflict`. Второй содержит простой текст до 512 байт. WordPress вычисляет будущие байты заменой текста одного блока, сохраняя исходные байты остальных блоков. Равный текст сохраняет исходный хеш.
+
+Подписанный ответ `heading_dry_run_v1` возвращает привязки запроса, исходный текст, `post_content_sha256` и `expected_post_content_sha256`. Предпросмотр работает в транзакции чтения с блокировкой записи. Правка контента и запись квитанции относятся к отдельному этапу публикации.
+
 ### Матрица метаданных со сторонними плагинами
 
 На WordPress 6.8.3, PHP 8.3.28, MariaDB 10.11.19 и Twenty Twenty-Five 1.3 проверяются два отдельных сочетания. [Yoast SEO 26.2](https://downloads.wordpress.org/plugin/wordpress-seo.26.2.zip) и [Rank Math 1.0.282](https://downloads.wordpress.org/plugin/seo-by-rank-math.1.0.282.zip) устанавливаются по одному в отдельный одноразовый WordPress.

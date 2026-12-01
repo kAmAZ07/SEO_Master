@@ -23,6 +23,7 @@ interface SM_V2_Target_Store extends SM_V2_Store {
 
 interface SM_V2_Heading_Store extends SM_V2_Target_Store {
     public function heading_snapshot(int $entity_id): array;
+    public function heading_dry_run(int $entity_id, string $before_sha256, string $replacement): array;
 }
 
 final class SM_V2_Service {
@@ -40,7 +41,7 @@ final class SM_V2_Service {
             '/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run',
             '/seo-master/v2/target-bound/apply', '/seo-master/v2/target-bound/dry-run',
             '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run',
-            '/seo-master/v2/target-bound/heading-snapshot',
+            '/seo-master/v2/target-bound/heading-snapshot', '/seo-master/v2/target-bound/heading-dry-run',
         ], true)) { throw new SM_V2_Error('invalid_route', 400); }
         if (strlen($body) > 16384) { throw new SM_V2_Error('request_too_large', 413); }
         $is_command = in_array($route, ['/seo-master/v2/dry-run', '/seo-master/v2/apply', '/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run', '/seo-master/v2/target-bound/apply', '/seo-master/v2/target-bound/dry-run', '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run'], true);
@@ -84,8 +85,8 @@ final class SM_V2_Service {
                 return ['snapshot' => $snapshot, 'digest' => sm_v2_digest($snapshot)];
             });
         }
-        if ($route === '/seo-master/v2/target-bound/heading-snapshot') {
-            return $this->heading_snapshot($payload);
+        if (in_array($route, ['/seo-master/v2/target-bound/heading-snapshot', '/seo-master/v2/target-bound/heading-dry-run'], true)) {
+            return $this->inspect_heading($payload, $route === '/seo-master/v2/target-bound/heading-dry-run');
         }
         if (in_array($route, ['/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run', '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run'], true)) {
             return $this->reverse($route, $payload, $operation, hash('sha256', $body), $now);
@@ -173,20 +174,31 @@ final class SM_V2_Service {
             return $receipt;
         });
     }
-    private function heading_snapshot(array $payload): array {
-        sm_v2_keys($payload, ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge']);
+    private function inspect_heading(array $payload, bool $dry_run): array {
+        $keys = ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge'];
+        sm_v2_keys($payload, $dry_run ? [...$keys, 'before_sha256', 'replacement'] : $keys);
         if (!is_string($payload['target_url']) || strlen($payload['target_url']) > 2048 ||
             !is_string($payload['challenge']) || preg_match('/\A[0-9a-f]{64}\z/D', $payload['challenge']) !== 1) {
             throw new SM_V2_Error('invalid_schema', 400);
         }
+        if ($dry_run) {
+            if (!is_string($payload['before_sha256']) || preg_match('/\A[0-9a-f]{64}\z/D', $payload['before_sha256']) !== 1) {
+                throw new SM_V2_Error('invalid_schema', 400);
+            }
+            sm_v2_text($payload['replacement'], 512);
+        }
         if (!$this->store instanceof SM_V2_Heading_Store) { throw new SM_V2_Error('unsupported_managed_heading', 422); }
-        return $this->transaction(function () use ($payload): array {
+        return $this->transaction(function () use ($payload, $dry_run): array {
             $entity_id = $payload['entity_id'];
             $this->store->snapshot($entity_id);
             $this->store->assert_target_url($entity_id, $payload['target_url']);
+            $view = $dry_run
+                ? $this->store->heading_dry_run($entity_id, $payload['before_sha256'], $payload['replacement'])
+                : $this->store->heading_snapshot($entity_id);
             $response = $payload + [
-                'protocol' => 'seo-master/v2', 'kind' => 'heading_snapshot_v1', 'key_id' => $this->config->key_id(),
-            ] + $this->store->heading_snapshot($entity_id);
+                'protocol' => 'seo-master/v2', 'kind' => $dry_run ? 'heading_dry_run_v1' : 'heading_snapshot_v1',
+                'key_id' => $this->config->key_id(),
+            ] + $view;
             $response['signature'] = $this->config->sign_receipt($response);
             return $response;
         });

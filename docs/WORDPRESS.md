@@ -70,6 +70,14 @@ Unknown op/field, missing/null/empty/whitespace-only set values, лишние к
 Title/description выводятся через core/Yoast/RankMath filters; без SEO-плагина description выводится в `wp_head` с `esc_attr`. JSON-LD выводится с `JSON_HEX_TAG|AMP|APOS|QUOT`, не может закрыть script element. Существующие значения повторно проверяются перед выводом.
 С Yoast/RankMath JSON-LD **manual/unsupported**: v2 отклоняет такую запись (`unsupported_field`, 422), graph filters оставляют сторонние узлы без изменений. Эта консервативная граница сохраняется до реальной merge/conflict compatibility matrix. Произвольная тема/плагин может создавать второй description/schema: публичный verifier обязателен, универсальное отсутствие дублей не заявляется.
 
+### Подписанный снимок управляемого H1
+
+`POST /seo-master/v2/target-bound/heading-snapshot` читает помеченный блок опубликованной записи или страницы. Запрос подписывается в существующем HMAC-контексте. В JSON передаются `project_id`, `site_id`, `entity_id`, точный `target_url` и новый 64-hex `challenge`. Проверка URL выполняется внутри транзакции после блокировки записи.
+
+Поддерживается Twenty Twenty-Five с обычным верхнеуровневым блоком Gutenberg Heading уровня 1. В настройках блока задайте дополнительный класс `seo-master-managed-h1`. Принимается ровно один явно закрытый блок с простым текстом. Вложение, дубли, форматирование внутри заголовка, другая тема или объём исходника свыше 256 КиБ дают `unsupported_managed_heading`.
+
+Ответ `heading_snapshot_v1` содержит исходные привязки и challenge, `protocol`, `key_id`, `heading`, `post_content_sha256` и `signature`. Хеш относится ко всем сохранённым байтам `post_content`. Client Gateway проверяет подпись и свежий challenge. Этот маршрут доступен для чтения. Для публикации нужны отдельная проверка публичного HTML, одобренная версия и поддержка публикации с откатом. Прежний `/snapshot` возвращает поля title, description и JSON-LD. [Структура блоков WordPress](https://developer.wordpress.org/reference/functions/parse_blocks/)
+
 ### Матрица метаданных со сторонними плагинами
 
 На WordPress 6.8.3, PHP 8.3.28, MariaDB 10.11.19 и Twenty Twenty-Five 1.3 проверяются два отдельных сочетания. [Yoast SEO 26.2](https://downloads.wordpress.org/plugin/wordpress-seo.26.2.zip) и [Rank Math 1.0.282](https://downloads.wordpress.org/plugin/seo-by-rank-math.1.0.282.zip) устанавливаются по одному в отдельный одноразовый WordPress.

@@ -1,6 +1,7 @@
 """Actual installed ZIP: CMS field/rollback/public HTML, not browser approval E2E."""
 from copy import deepcopy
 from hashlib import sha256
+from html import escape
 import json
 import time
 from unittest.mock import patch
@@ -19,7 +20,7 @@ from tests.wordpress.native import NativeWordPress
 META = {'title': '_seo_master_meta_title', 'description': '_seo_master_meta_description', 'jsonld': '_seo_master_schema_jsonld'}
 
 
-async def run_heading_snapshot(wp: NativeWordPress, target: WordPressV2, backend, resolver) -> None:
+async def run_heading_contract(wp: NativeWordPress, target: WordPressV2, backend, resolver) -> None:
     reader = PublicPageReader(http=SafeHttpClient(policy=NetPolicy(allow_private_hosts=frozenset({'wordpress.test'})),
                                                  resolver=resolver, network_backend=backend))
     theme = wp.php("echo get_stylesheet();")
@@ -29,7 +30,7 @@ async def run_heading_snapshot(wp: NativeWordPress, target: WordPressV2, backend
     heading = ('<!-- wp:heading {"level":1,"className":"seo-master-managed-h1"} -->\n'
                '<h1 class="wp-block-heading seo-master-managed-h1">Цена &amp; «качество»</h1>\n'
                '<!-- /wp:heading -->')
-    content = '<!-- wp:paragraph --><p>Соседний блок</p><!-- /wp:paragraph -->\n' + heading
+    content = '<!-- wp:paragraph --><p>Цена &amp; «качество»</p><!-- /wp:paragraph -->\n' + heading
     try:
         entity = int(wp.php("echo wp_insert_post(wp_slash(" + php_value({
             "post_type": "page", "post_status": "publish", "post_name": "managed-heading",
@@ -73,13 +74,40 @@ async def run_heading_snapshot(wp: NativeWordPress, target: WordPressV2, backend
         assert set(original["snapshot"]["fields"]) == set(META)
         assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == content
 
-        async def reject(data, error_code):
+        async def reject(data, error_code, request_route=route):
             try:
-                await target.call(route, data)
+                await target.call(request_route, data)
             except ExecutionError as exc:
                 assert str(exc).endswith(":" + error_code), str(exc)
             else:
                 raise AssertionError("Unexpected heading snapshot")
+
+        dry_run_route = "/seo-master/v2/target-bound/heading-dry-run"
+        replacement = 'Новая цена & "детали"'
+        before_hash = sha256(content.encode()).hexdigest()
+        dry_run_payload = {**payload, "before_sha256": before_hash, "replacement": replacement}
+        preview = await target.call(dry_run_route, dry_run_payload)
+        verify_signed(preview, wp.receipt_secret)
+        expected = content.removesuffix(heading) + heading.replace("Цена &amp; «качество»", escape(replacement, quote=False))
+        after_hash = sha256(expected.encode()).hexdigest()
+        assert preview["kind"] == "heading_dry_run_v1"
+        assert preview["post_content_sha256"] == before_hash
+        assert preview["expected_post_content_sha256"] == after_hash
+        dry_run = await target.heading_dry_run(entity, url, observed, replacement)
+        assert dry_run.before == observed
+        assert dry_run.after.heading == replacement and dry_run.after.post_content_sha256 == after_hash
+        no_op = await target.heading_dry_run(entity, url, observed, observed.heading)
+        assert no_op.before == no_op.after == observed
+        await reject({**dry_run_payload, "replacement": "<em>Разметка</em>"}, "invalid_schema", dry_run_route)
+        await reject({**dry_run_payload, "replacement": "seo-master-managed-h1"}, "unsupported_managed_heading", dry_run_route)
+        await reject({**dry_run_payload, "before_sha256": "0" * 64}, "precondition_conflict", dry_run_route)
+        assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == content
+        drifted = content.replace("<p>Цена &amp; «качество»</p>", "<p>Изменённый соседний блок</p>")
+        wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(drifted) + "]));")
+        current = await target.heading_snapshot(entity, url)
+        assert current.heading == observed.heading and current.post_content_sha256 != before_hash
+        await reject(dry_run_payload, "precondition_conflict", dry_run_route)
+        assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == drifted
 
         await reject({**payload, "target_url": "http://wordpress.test/other/"}, "target_url_conflict")
         await reject({**payload, "project_id": str(uuid4())}, "scope_mismatch")
@@ -87,6 +115,7 @@ async def run_heading_snapshot(wp: NativeWordPress, target: WordPressV2, backend
         for case, invalid in {
             "duplicate": heading + "\n" + heading,
             "nested": '<!-- wp:group --><div class="wp-block-group">' + heading + '</div><!-- /wp:group -->',
+            "nested-inside-heading": heading.replace("Цена &amp; «качество»", "<!-- wp:paragraph --><p>Блок</p><!-- /wp:paragraph -->"),
             "formatting": heading.replace("Цена &amp; «качество»", "<em>Цена</em>"),
             "wrong-level": heading.replace('{"level":1,', '{"level":2,'),
             "missing-close": heading.removesuffix('<!-- /wp:heading -->'),
@@ -111,7 +140,7 @@ async def run_heading_snapshot(wp: NativeWordPress, target: WordPressV2, backend
         assert wp.php(ledger_count) == original_operations
     finally:
         wp.php("switch_theme(" + php_value(theme) + ");")
-    print("PASS AR-12 signed heading snapshot: exact Gutenberg block, URL, text, bytes, unsupported shape and theme")
+    print("PASS AR-12 signed H1 snapshot and dry-run: exact URL and replacement bytes, no-op, drift/shape/theme denials, no post or ledger write")
 
 
 async def run_field_matrix(wp: NativeWordPress, target: WordPressV2, binding: WordPressBinding, backend, resolver) -> None:

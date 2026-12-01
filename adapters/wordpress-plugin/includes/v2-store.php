@@ -10,6 +10,8 @@ final class SM_V2_WPDB_Store implements SM_V2_Heading_Store {
     private const META = [
         'title' => '_seo_master_meta_title', 'description' => '_seo_master_meta_description', 'jsonld' => '_seo_master_schema_jsonld',
     ];
+    private const HEADING_MARKER = 'seo-master-managed-h1';
+    private const HEADING_CONTENT_MAX_BYTES = 262144;
 
     public function __construct(private SM_V2_SQL $database, private Closure $invalidate_cache) {
         $this->tables = $database->tables();
@@ -181,34 +183,67 @@ final class SM_V2_WPDB_Store implements SM_V2_Heading_Store {
     }
 
     public function heading_snapshot(int $entity_id): array {
+        $source = $this->load_heading($entity_id);
+        return ['heading' => $source['heading'], 'post_content_sha256' => hash('sha256', $source['content'])];
+    }
+
+    public function heading_dry_run(int $entity_id, string $before_sha256, string $replacement): array {
+        $source = $this->load_heading($entity_id);
+        $current_hash = hash('sha256', $source['content']);
+        if (!hash_equals($current_hash, $before_sha256)) { throw new SM_V2_Error('precondition_conflict', 409); }
+        $candidate = $source['content'];
+        if ($source['heading'] !== $replacement) {
+            $encoded = htmlspecialchars($replacement, ENT_NOQUOTES | ENT_HTML5, 'UTF-8');
+            $candidate = substr_replace($candidate, $encoded, $source['offset'], $source['length']);
+            if (strlen($candidate) > self::HEADING_CONTENT_MAX_BYTES || substr_count($candidate, self::HEADING_MARKER) !== 2) {
+                throw new SM_V2_Error('unsupported_managed_heading', 422);
+            }
+        }
+        return [
+            'heading' => $source['heading'], 'post_content_sha256' => $current_hash,
+            'expected_post_content_sha256' => hash('sha256', $candidate),
+        ];
+    }
+
+    private function load_heading(int $entity_id): array {
         $this->require_transaction();
         if (!isset($this->locked_entities[$entity_id])) { throw new SM_V2_Error('needs_reconciliation', 503); }
         if (get_template() !== 'twentytwentyfive' || get_stylesheet() !== 'twentytwentyfive') {
             throw new SM_V2_Error('unsupported_managed_heading', 422);
         }
         $rows = $this->query(
-            'SELECT CASE WHEN OCTET_LENGTH(post_content) <= 262144 THEN post_content ELSE NULL END AS post_content FROM %i WHERE ID = ? FOR UPDATE',
-            [$this->tables['posts']], [$entity_id]
+            'SELECT CASE WHEN OCTET_LENGTH(post_content) <= ? THEN post_content ELSE NULL END AS post_content FROM %i WHERE ID = ? FOR UPDATE',
+            [$this->tables['posts']], [self::HEADING_CONTENT_MAX_BYTES, $entity_id]
         );
         $content = $rows[0]['post_content'] ?? null;
-        $marker = 'seo-master-managed-h1';
-        if (!is_string($content) || substr_count($content, $marker) !== 2) {
+        if (!is_string($content) || substr_count($content, self::HEADING_MARKER) !== 2) {
             throw new SM_V2_Error('unsupported_managed_heading', 422);
         }
         foreach ((new WP_Block_Parser())->parse($content) as $block) {
             $attributes = $block['attrs'] ?? [];
-            if ($block['blockName'] !== 'core/heading' || ($attributes['className'] ?? null) !== $marker) { continue; }
+            if ($block['blockName'] !== 'core/heading' || ($attributes['className'] ?? null) !== self::HEADING_MARKER) { continue; }
+            $html = trim($block['innerHTML']);
             if (count($attributes) !== 2 || ($attributes['level'] ?? null) !== 1 || $block['innerBlocks'] !== [] ||
                 preg_match('~\A<h1 class="wp-block-heading seo-master-managed-h1">([^<]+)</h1>\z~Du',
-                    trim($block['innerHTML']), $match) !== 1 || !str_contains($content, serialize_block($block))) {
+                    $html, $match, PREG_OFFSET_CAPTURE) !== 1) {
                 throw new SM_V2_Error('unsupported_managed_heading', 422);
             }
+            $serialized = serialize_block($block);
+            $block_offset = strpos($content, $serialized);
+            $html_offset = strpos($serialized, $html);
+            if ($block_offset === false || $html_offset === false) {
+                throw new SM_V2_Error('unsupported_managed_heading', 422);
+            }
+            [$encoded_heading, $text_offset] = $match[1];
             try {
-                $heading = sm_v2_text(html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), 512);
+                $heading = sm_v2_text(html_entity_decode($encoded_heading, ENT_QUOTES | ENT_HTML5, 'UTF-8'), 512);
             } catch (SM_V2_Error $error) {
                 throw new SM_V2_Error('unsupported_managed_heading', 422);
             }
-            return ['heading' => $heading, 'post_content_sha256' => hash('sha256', $content)];
+            return [
+                'heading' => $heading, 'content' => $content, 'offset' => $block_offset + $html_offset + $text_offset,
+                'length' => strlen($encoded_heading),
+            ];
         }
         throw new SM_V2_Error('unsupported_managed_heading', 422);
     }

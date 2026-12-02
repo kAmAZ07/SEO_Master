@@ -8,18 +8,24 @@
     E-E-A-T (компоненты, статус, недостающие сигналы) лежат в объекте `eeat_details`.
 
 NaN, Infinity и значения вне 0..100 отвергаются при сборке события, а не уходят потребителям.
+
+С AL-11 событие не отправляется в брокер из этого модуля: оно записывается в outbox той же
+транзакции, что и строка балла (`enqueue_ffscore_recalculated`), а отправляет relay.
 """
 import json
 import math
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import aio_pika
 from pydantic import BaseModel, field_validator
+from sqlalchemy.orm import Session
 
-from services.semantic_service.config import settings
+from services.event_envelope import EnvelopeDraft
+from services.event_outbox import publish_event
 
 SCHEMA_VERSION = "ffscore_recalculated/2"
+PRODUCER = "semantic"
 
 
 def _score(value: float | None) -> float | None:
@@ -106,41 +112,33 @@ class FFScoreRecalculatedEvent(BaseModel):
         return json.dumps(self.model_dump(), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
-async def publish_ffscore_recalculated(
-    project_id: str | None,
-    root_url: str,
-    ff_score_id: str,
-    ff_score: float | None,
-    components: dict,
-    *,
-    status: str,
-    formula_version: str,
-    inputs: dict | None = None,
-    eeat_details: dict | None = None,
-    correlation_id: str | None = None,
-) -> None:
-    if not settings.rabbitmq_url:
-        return
-    ev = FFScoreRecalculatedEvent.build(
-        project_id,
-        root_url,
-        ff_score_id,
-        ff_score,
-        components,
-        status=status,
-        formula_version=formula_version,
-        inputs=inputs,
-        eeat_details=eeat_details,
-        correlation_id=correlation_id,
+@dataclass(frozen=True)
+class FFScoreOutcome:
+    """Результат пересчёта, который нужно сообщить потребителям."""
+
+    project_id: str | None
+    root_url: str
+    ff_score_id: str
+    ff_score: float | None
+    components: dict
+    status: str
+    formula_version: str
+    inputs: dict
+    eeat_details: dict
+
+
+def enqueue_ffscore_recalculated(session: Session, outcome: FFScoreOutcome, *, correlation_id: str | None = None) -> dict:
+    """Кладёт FFScoreRecalculated в outbox транзакции, которая сохраняет сам балл. Коммит за вызывающим.
+
+    Значения NaN, Infinity и вне 0..100 отвергаются до записи: невалидное событие не попадает в outbox,
+    а вместе с ним откатывается и сохранение балла."""
+    event = FFScoreRecalculatedEvent.build(
+        outcome.project_id, outcome.root_url, outcome.ff_score_id, outcome.ff_score, outcome.components,
+        status=outcome.status, formula_version=outcome.formula_version, inputs=outcome.inputs,
+        eeat_details=outcome.eeat_details, correlation_id=correlation_id,
     )
-    conn = await aio_pika.connect_robust(settings.rabbitmq_url)
-    async with conn:
-        ch = await conn.channel()
-        ex = await ch.declare_exchange("seo_master.events", aio_pika.ExchangeType.TOPIC, durable=True)
-        msg = aio_pika.Message(
-            body=ev.to_bytes(),
-            content_type="application/json",
-            delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
-            headers={"event_id": ev.event_id, "event_type": ev.event_name},
-        )
-        await ex.publish(msg, routing_key="semantic.ffscore.recalculated")
+    draft = EnvelopeDraft(
+        event_type="FFScoreRecalculated", aggregate_id=outcome.ff_score_id, project_id=outcome.project_id,
+        payload=event.payload.model_dump(), occurred_at=datetime.now(timezone.utc), correlation_id=correlation_id,
+    )
+    return publish_event(session, PRODUCER, draft)

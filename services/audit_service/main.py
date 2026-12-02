@@ -26,7 +26,8 @@ from services.audit_service.crawler.technical_audit import (
     run_public_audit_pipeline,
     select_top_findings,
 )
-from services.audit_service.events.crawl_completed import publish_crawl_completed
+from services.audit_service.events.crawl_completed import CrawlOutcome, enqueue_crawl_completed
+from services.event_relay import async_db_runner, start_relay, stop_relay
 from services.audit_service.events.task_created_handler import maybe_start_task_created_consumer
 from services.audit_service.public_policy import (
     FINAL_STATUSES,
@@ -68,6 +69,12 @@ async def _startup() -> None:
     await purge_expired_public_audits()
     await recover_orphaned_public_audits()
     asyncio.create_task(maybe_start_task_created_consumer())
+    app.state.outbox_relay, app.state.outbox_stop = start_relay(async_db_runner(get_session), settings.rabbitmq_url)
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    await stop_relay(getattr(app.state, "outbox_relay", None), getattr(app.state, "outbox_stop", None))
 
 
 async def purge_expired_public_audits() -> int:
@@ -218,7 +225,8 @@ async def start_full_audit(payload: FullAuditRequest) -> FullAuditResponse:
     )
 
 
-async def _update_row(audit_id: str, row_cls, **values) -> bool:
+async def _update_row(audit_id: str, row_cls, *, event: CrawlOutcome | None = None, **values) -> bool:
+    """Обновляет строку задания. С `event` событие CrawlCompleted попадает в outbox той же транзакции."""
     async with get_session() as session:
         res = await session.execute(select(row_cls).where(row_cls.audit_id == audit_id).with_for_update())
         row = res.scalar_one_or_none()
@@ -232,6 +240,9 @@ async def _update_row(audit_id: str, row_cls, **values) -> bool:
         for name, value in values.items():
             setattr(row, name, value)
         row.updated_at = datetime.now(timezone.utc)
+        if event is not None:
+            await session.flush()
+            await session.run_sync(enqueue_crawl_completed, event)
         await session.commit()
     return True
 
@@ -257,8 +268,8 @@ def _progress_writer(audit_id: str, row_cls):
     return _write
 
 
-async def _finalize(audit_id: str, row_cls, status: str, summary: dict, **extra) -> bool:
-    return await _update_row(audit_id, row_cls, status=status, summary=summary, **extra)
+async def _finalize(audit_id: str, row_cls, status: str, summary: dict, *, event: CrawlOutcome | None = None, **extra) -> bool:
+    return await _update_row(audit_id, row_cls, event=event, status=status, summary=summary, **extra)
 
 
 async def _run_audit_background(
@@ -302,24 +313,25 @@ async def _run_audit_background(
         outcome = "completed"
     extra = {"crawled_at": datetime.now(timezone.utc)} if row_cls is CrawlResult else {}
     summary = {**result["summary"], "progress": {"stage": "done"}}
-    saved = await _finalize(
-        audit_id, row_cls, outcome, summary,
-        findings=result["findings"], pages=result["pages"], **extra,
+    completed = CrawlOutcome(
+        audit_id=audit_id,
+        project_id=result.get("project_id"),
+        root_url=result["root_url"],
+        mode=result.get("mode", "public"),
+        summary=result["summary"],
+        pages=_compact_pages(result["pages"]),
+        content_text=_build_content_snapshot(result),
     )
-
-    if saved and outcome in ("completed", "partial"):
-        try:
-            await publish_crawl_completed(
-                audit_id=audit_id,
-                project_id=result.get("project_id"),
-                root_url=result["root_url"],
-                mode=result.get("mode", "public"),
-                summary=result["summary"],
-                pages=_compact_pages(result["pages"]),
-                content_text=_build_content_snapshot(result),
-            )
-        except Exception:
-            logger.exception("Publishing crawl_completed failed", extra={"audit_id": audit_id})
+    event = completed if outcome in ("completed", "partial") else None
+    try:
+        # Итог и событие CrawlCompleted сохраняются одной транзакцией (outbox); отправляет relay.
+        await _finalize(audit_id, row_cls, outcome, summary, findings=result["findings"], pages=result["pages"], event=event, **extra)
+    except Exception:
+        if event is None:
+            raise
+        # Событие не должно стоить результата: невалидное событие логируется, итог аудита сохраняется без него.
+        logger.exception("CrawlCompleted could not be queued; saving the audit result without it", extra={"audit_id": audit_id})
+        await _finalize(audit_id, row_cls, outcome, summary, findings=result["findings"], pages=result["pages"], **extra)
 
 
 async def _get_audit_row(audit_id: str) -> PublicAuditResult | CrawlResult | None:

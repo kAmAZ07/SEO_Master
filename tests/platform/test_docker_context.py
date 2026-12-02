@@ -113,6 +113,10 @@ class DockerContextTests(unittest.TestCase):
             "services/semantic_service/proposals/derive.py",
             "services/semantic_service/proposals/validators.py",
             "services/event_resilience.py",
+            "services/event_envelope.py",
+            "services/event_outbox.py",
+            "services/event_relay.py",
+            "services/event_inbox.py",
         }
         application_sources: set[str] = set()
         for instruction in copy_instructions:

@@ -46,7 +46,7 @@ def _normalize_serp_texts(values: list[Any] | None) -> list[str]:
     return normalized
 
 
-async def create_semantic_analysis(
+def analyze_content(
     *,
     root_url: str,
     project_id: str | None = None,
@@ -58,6 +58,7 @@ async def create_semantic_analysis(
     keywords: list[Any] | None = None,
     serp_top10_texts: list[Any] | None = None,
 ) -> dict:
+    """Считает анализ без обращения к БД. Идентификатор берётся из `analysis_id` либо создаётся случайный."""
     target_text = build_target_text(content_text=content_text, pages=pages)
     normalized_keywords = _normalize_keywords(keywords)
     normalized_serp = _normalize_serp_texts(serp_top10_texts)
@@ -68,11 +69,6 @@ async def create_semantic_analysis(
     if not normalized_serp:
         unavailable.append("serp_top10_texts")
 
-    kc = keyword_coverage(target_text, normalized_keywords)
-    dist = serp_minus_10_distance(target_text, normalized_serp)
-    gap = analyze_content_gap(target_text, normalized_serp, normalized_keywords)
-
-    persisted_analysis_id = str(analysis_id or f"analysis-{uuid.uuid4()}")
     inputs = {
         "keywords_count": len(normalized_keywords),
         "serp_n": len(normalized_serp),
@@ -81,28 +77,35 @@ async def create_semantic_analysis(
         "content_length": len(target_text),
         "unavailable": unavailable,
     }
-
-    async with get_session() as session:
-        session.add(
-            SemanticAnalysisRow(
-                analysis_id=persisted_analysis_id,
-                project_id=project_id,
-                root_url=root_url,
-                created_at=datetime.now(timezone.utc),
-                content_gap=gap,
-                semantic_distance=dist,
-                keyword_coverage=kc,
-                inputs=inputs,
-            )
-        )
-        await session.commit()
-
     return {
-        "analysis_id": persisted_analysis_id,
+        "analysis_id": str(analysis_id or f"analysis-{uuid.uuid4()}"),
         "project_id": project_id,
         "root_url": root_url,
-        "content_gap": gap,
-        "semantic_distance": dist,
-        "keyword_coverage": kc,
+        "content_gap": analyze_content_gap(target_text, normalized_serp, normalized_keywords),
+        "semantic_distance": serp_minus_10_distance(target_text, normalized_serp),
+        "keyword_coverage": keyword_coverage(target_text, normalized_keywords),
         "inputs": inputs,
     }
+
+
+def analysis_row(analysis: dict) -> SemanticAnalysisRow:
+    """Строка БД для результата `analyze_content`. Время создания проставляется здесь."""
+    return SemanticAnalysisRow(
+        analysis_id=analysis["analysis_id"],
+        project_id=analysis["project_id"],
+        root_url=analysis["root_url"],
+        created_at=datetime.now(timezone.utc),
+        content_gap=analysis["content_gap"],
+        semantic_distance=analysis["semantic_distance"],
+        keyword_coverage=analysis["keyword_coverage"],
+        inputs=analysis["inputs"],
+    )
+
+
+async def create_semantic_analysis(**kwargs: Any) -> dict:
+    """Считает анализ и сохраняет его отдельной транзакцией (вызов из HTTP)."""
+    analysis = analyze_content(**kwargs)
+    async with get_session() as session:
+        session.add(analysis_row(analysis))
+        await session.commit()
+    return analysis

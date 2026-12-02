@@ -1,6 +1,7 @@
 """AL-5: сборка входов FF-Score, хранение, событие v2 и HTTP-слой semantic_service (без сети и БД)."""
 import asyncio
 import contextlib
+import dataclasses
 import json
 import math
 import types
@@ -15,7 +16,6 @@ from services.semantic_service import main
 from services.semantic_service.events.ff_score_recalculated import (
     SCHEMA_VERSION,
     FFScoreRecalculatedEvent,
-    publish_ffscore_recalculated,
 )
 from services.semantic_service.llm.llm_client import LlmRuntime
 from services.semantic_service.llm.policy import Budget
@@ -394,53 +394,6 @@ def test_event_boundaries_are_allowed():
     assert build_event(ff_score=100, eeat_details={"score": 100}).payload.eeat_score == 100.0
 
 
-def test_publish_is_skipped_without_a_broker(monkeypatch):
-    monkeypatch.setattr("services.semantic_service.events.ff_score_recalculated.settings", types.SimpleNamespace(rabbitmq_url=None))
-    asyncio.run(publish_ffscore_recalculated(PROJECT, URL, "f1", 50.0, {}, status="complete", formula_version="ff_score_v1"))
-
-
-def test_publish_sends_a_persistent_message_to_the_topic_exchange(monkeypatch):
-    sent = {}
-
-    class Exchange:
-        async def publish(self, message, routing_key):
-            sent.update(body=json.loads(message.body), routing_key=routing_key, headers=message.headers,
-                        content_type=message.content_type, delivery_mode=message.delivery_mode)
-
-    class Channel:
-        async def declare_exchange(self, name, kind, durable):
-            sent.update(exchange=name, kind=kind, durable=durable)
-            return Exchange()
-
-    class Connection:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def channel(self):
-            return Channel()
-
-    async def connect(url):
-        sent["url"] = url
-        return Connection()
-
-    module = "services.semantic_service.events.ff_score_recalculated"
-    monkeypatch.setattr(module + ".settings", types.SimpleNamespace(rabbitmq_url="amqp://broker/"))
-    monkeypatch.setattr(module + ".aio_pika.connect_robust", connect)
-    asyncio.run(
-        publish_ffscore_recalculated(
-            PROJECT, URL, "f1", None, {}, status="insufficient_data", formula_version="ff_score_v1", eeat_details={"score": None}
-        )
-    )
-    assert sent["url"] == "amqp://broker/" and sent["exchange"] == "seo_master.events"
-    assert sent["durable"] is True and sent["kind"].value == "topic"
-    assert sent["content_type"] == "application/json" and sent["delivery_mode"].name == "PERSISTENT"
-    assert sent["routing_key"] == "semantic.ffscore.recalculated"
-    assert sent["body"]["payload"]["ff_score"] is None and sent["headers"]["event_type"] == "FFScoreRecalculated"
-
-
 # --- HTTP-слой -------------------------------------------------------------------------------------------------------------------
 
 class FakeResult:
@@ -461,6 +414,12 @@ class FakeSession:
     async def commit(self):
         self.world.commits += 1
 
+    async def flush(self):
+        self.world.flushes += 1
+
+    async def run_sync(self, function, *args):
+        return function(self, *args)
+
     async def execute(self, statement):
         self.world.queries.append(str(statement))
         return FakeResult(self.world.results.pop(0) if self.world.results else None)
@@ -468,7 +427,7 @@ class FakeSession:
 
 class World:
     def __init__(self):
-        self.added, self.queries, self.results, self.commits = [], [], [], 0
+        self.added, self.queries, self.results, self.commits, self.flushes = [], [], [], 0, 0
         self.events = []
 
 
@@ -480,11 +439,12 @@ def world(monkeypatch):
     async def fake_session():
         yield FakeSession(state)
 
-    async def fake_publish(**kwargs):
-        state.events.append(kwargs)
+    def fake_enqueue(session, outcome):
+        # Событие записывается в той же сессии до коммита, а не отправляется брокеру после него.
+        state.events.append({**dataclasses.asdict(outcome), "commits_before": state.commits})
 
     monkeypatch.setattr(main, "get_session", fake_session)
-    monkeypatch.setattr(main, "publish_ffscore_recalculated", fake_publish)
+    monkeypatch.setattr(main, "enqueue_ffscore_recalculated", fake_enqueue)
     return state
 
 
@@ -525,6 +485,7 @@ def test_ff_score_complete_inputs_return_a_number_and_persist_both_rows(client, 
     assert eeat_row.score == body["eeat"]["score"] and eeat_row.formula_version == "eeat_v1"
     assert world.commits == 1
     event = world.events[0]
+    assert event["commits_before"] == 0  # событие поставлено в очередь до коммита транзакции
     assert event["ff_score"] == body["ff_score"] and event["status"] == "complete" and event["eeat_details"]["score"] == eeat_row.score
 
 

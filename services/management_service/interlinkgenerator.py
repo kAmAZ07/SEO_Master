@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from services.management_service.config import settings
 from services.management_service.db.models import Task, TaskType, TaskStatus
 from services.management_service.canonical_projects import project_exists
-from services.management_service.events.task_created import publish_task_created_event
+from services.management_service.events.task_created import enqueue_task_created
 from config.logging_config import get_logger
 
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
@@ -561,21 +561,16 @@ class InterlinkGenerator:
         for task in tasks_to_add:
             task_ids.append(str(task.id))
             
-            try:
-                await publish_task_created_event(
-                    db=self.db,
-                    task_id=str(task.id),
-                    project_id=project_id,
-                    task_type=TaskType.ADD_INTERNAL_LINKS,
-                    url=task.url,
-                    metadata=task.meta,
-                    correlation_id=correlation_id
-                )
-            except Exception as e:
-                logger.error(
-                    f"Failed to publish TaskCreated event: {e}",
-                    extra={"task_id": str(task.id), "correlation_id": correlation_id}
-                )
+            # Событие пишется в outbox той же транзакции, что и задача: сбой записи откатывает обе записи.
+            enqueue_task_created(
+                db=self.db,
+                task_id=str(task.id),
+                project_id=project_id,
+                task_type=TaskType.ADD_INTERNAL_LINKS,
+                url=task.url,
+                metadata=task.meta,
+                correlation_id=correlation_id,
+            )
         
         self.db.commit()
         

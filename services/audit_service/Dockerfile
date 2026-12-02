@@ -17,6 +17,10 @@ COPY shared/ ./shared/
 COPY services/audit_service /app/services/audit_service
 COPY services/project_integrations /app/services/project_integrations
 COPY services/event_resilience.py ./services/event_resilience.py
+COPY services/event_envelope.py ./services/event_envelope.py
+COPY services/event_outbox.py ./services/event_outbox.py
+COPY services/event_relay.py ./services/event_relay.py
+COPY services/event_inbox.py ./services/event_inbox.py
 
 ENV PYTHONPATH=/app
 RUN groupadd --gid 10001 appuser && useradd --uid 10001 --gid appuser --no-create-home appuser && \

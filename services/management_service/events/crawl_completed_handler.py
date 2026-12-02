@@ -19,7 +19,9 @@ def handle_crawl_completed_event(
     db: Session,
     event: Dict[str, Any],
     correlation_id: Optional[str] = None,
+    commit: bool = True,
 ) -> Dict[str, Any]:
+    """`commit=False` оставляет коммит транзакции inbox: эффект и запись о доставке фиксируются вместе."""
     payload = _extract_payload(event)
 
     task_id = payload.get("task_id")
@@ -61,7 +63,7 @@ def handle_crawl_completed_event(
             db.add(project)
             updated_project = True
 
-    if updated_tasks or updated_project:
+    if commit and (updated_tasks or updated_project):
         db.commit()
 
     logger.info(

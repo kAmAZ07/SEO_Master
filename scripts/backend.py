@@ -37,6 +37,7 @@ PROFILES = (
         "tests/unit/test_management_approvals.py",
         "tests/unit/test_management_recovery.py",
         "tests/unit/test_verification_policy.py",
+        "tests/unit/test_management_event_outbox_producer.py",
     )),
     Profile("client", "services/client_api_gateway/requirements.txt", (
         "tests/unit/test_client_startup.py",
@@ -73,6 +74,7 @@ PROFILES = (
         "tests/unit/test_public_audit_claim_token.py",
         "tests/unit/test_public_audit_core.py",
         "tests/unit/test_public_audit_lifecycle.py",
+        "tests/unit/test_audit_event_outbox_producer.py",
         "tests/unit/test_public_crawler.py",
         "tests/unit/test_google_auth.py",
     )),
@@ -83,6 +85,10 @@ PROFILES = (
         "tests/unit/test_semantic_proposals.py",
         "tests/unit/test_semantic_proposals_extra.py",
         "tests/unit/test_semantic_scoring_api.py",
+        "tests/unit/test_event_envelope.py",
+        "tests/unit/test_event_relay.py",
+        "tests/unit/test_event_inbox.py",
+        "tests/unit/test_semantic_event_outbox_producer.py",
     )),
     Profile("reporting", "services/reporting_service/requirements.txt", (
         "tests/unit/test_csv_exporter.py",

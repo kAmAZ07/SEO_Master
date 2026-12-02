@@ -86,10 +86,8 @@ def completed_result(outcome="completed"):
 def patch_runner(monkeypatch, runner):
     monkeypatch.setattr(main, "run_public_audit_pipeline", runner)
 
-    async def _no_publish(**_kw):
-        return None
-
-    monkeypatch.setattr(main, "publish_crawl_completed", _no_publish)
+    # SQLite-стенду таблица outbox не нужна: запись события проверяется в тестах outbox на PostgreSQL.
+    monkeypatch.setattr(main, "enqueue_crawl_completed", lambda session, outcome: None)
 
 
 async def start(url="https://x.test/", **options):

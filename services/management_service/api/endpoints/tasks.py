@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from services.management_service.db.models import Task, TaskStatus, TaskType
 from services.management_service.db.session import get_db
-from services.management_service.events.task_created import publish_task_created_event
+from services.management_service.events.task_created import enqueue_task_created
 from services.management_service.prioritizer import prioritize_project_tasks, priority_order
 from services.management_service.priority_policy import PriorityChange, load_priority
 from services.management_service.priority_service import PriorityService
@@ -114,10 +114,9 @@ async def create_task(payload: TaskCreate, actor: UserActor = Depends(authentica
     )
     task.calculate_priority()
     db.add(task)
-    db.commit()
-    db.refresh(task)
-
-    await publish_task_created_event(
+    db.flush()
+    # Задача и событие TaskCreated фиксируются одной транзакцией (outbox); отправляет relay.
+    enqueue_task_created(
         db,
         task_id=str(task.id),
         project_id=str(task.project_id),
@@ -125,6 +124,8 @@ async def create_task(payload: TaskCreate, actor: UserActor = Depends(authentica
         url=task.url,
         metadata=task.meta or {},
     )
+    db.commit()
+    db.refresh(task)
     return _serialize_task(task)
 
 

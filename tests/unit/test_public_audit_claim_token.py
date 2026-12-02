@@ -51,12 +51,9 @@ async def database(monkeypatch):
     async def runner(audit_id, on_progress=None):
         await asyncio.sleep(3600)
 
-    async def no_publish(**_kw):
-        return None
-
     monkeypatch.setattr(main, "get_session", get_session)
     monkeypatch.setattr(main, "run_public_audit_pipeline", runner)
-    monkeypatch.setattr(main, "publish_crawl_completed", no_publish)
+    monkeypatch.setattr(main, "enqueue_crawl_completed", lambda session, outcome: None)
     main._JOBS.clear()
     main._SLOTS.clear()
     try:

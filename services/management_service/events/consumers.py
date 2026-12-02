@@ -8,11 +8,8 @@ import aio_pika
 from sqlalchemy.orm import Session
 
 from config.logging_config import get_logger
-from services.event_resilience import (
-    ResilientConsumerConfig,
-    declare_resilient_queue,
-    process_resilient_message_sync_store,
-)
+from services.event_inbox import process_inbox_message_sync
+from services.event_resilience import ResilientConsumerConfig, declare_resilient_queue
 from services.management_service.config import settings
 from services.management_service.db.session import SessionLocal
 from services.management_service.events.crawl_completed_handler import handle_crawl_completed_event
@@ -32,11 +29,11 @@ def _event_correlation_id(event: dict) -> str | None:
 
 
 def _handle_crawl_completed(db: Session, event: dict) -> None:
-    handle_crawl_completed_event(db, event, correlation_id=_event_correlation_id(event))
+    handle_crawl_completed_event(db, event, correlation_id=_event_correlation_id(event), commit=False)
 
 
 def _handle_ffscore_recalculated(db: Session, event: dict) -> None:
-    handle_ff_score_recalculated_event(db, event, correlation_id=_event_correlation_id(event))
+    handle_ff_score_recalculated_event(db, event, correlation_id=_event_correlation_id(event), commit=False)
 
 
 async def _consume(
@@ -68,7 +65,7 @@ async def _consume(
                     if config.consumer_name == HITL_CONSUMER:
                         await process_notification(msg, config=config, factory=SessionLocal, retry_exchange=retry_exchange)
                         continue
-                    await process_resilient_message_sync_store(
+                    await process_inbox_message_sync(
                         msg,
                         config=config,
                         session_factory=SessionLocal,
@@ -120,7 +117,7 @@ async def start_consumers() -> None:
                 redis_url=redis_url,
             ),
             _handle_crawl_completed,
-            ("CrawlCompleted", None),
+            ("CrawlCompleted",),
         ),
         (
             ResilientConsumerConfig(

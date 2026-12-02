@@ -1,15 +1,19 @@
-import json
-import uuid
+"""CrawlCompleted: запись события в outbox той же транзакции, что и итог обхода (AL-11, ТЗ §15.1).
+
+Раньше событие отправлялось в RabbitMQ уже после коммита результата: падение между ними теряло его,
+и Semantic не получал текст для анализа. Теперь `enqueue_crawl_completed` вызывается внутри транзакции,
+которая сохраняет итог аудита; брокеру событие отдаёт relay.
+"""
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import aio_pika
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from services.audit_service.config import settings
+from services.event_envelope import EnvelopeDraft
+from services.event_outbox import publish_event
 
-
-EXCHANGE_NAME = "seo_master.events"
-ROUTING_KEY = "audit.crawl.completed"
+PRODUCER = "audit"
 
 
 class CrawlCompletedPayload(BaseModel):
@@ -22,77 +26,26 @@ class CrawlCompletedPayload(BaseModel):
     content_text: str = ""
 
 
-class CrawlCompletedEvent(BaseModel):
-    event_id: str
-    event_name: str = "CrawlCompleted"
-    produced_at: str
-    payload: CrawlCompletedPayload
+@dataclass(frozen=True)
+class CrawlOutcome:
+    """Итог обхода, о котором нужно сообщить потребителям."""
 
-    @classmethod
-    def build(
-        cls,
-        *,
-        audit_id: str,
-        project_id: str | None,
-        root_url: str,
-        mode: str,
-        summary: dict,
-        pages: list[dict],
-        content_text: str,
-    ) -> "CrawlCompletedEvent":
-        return cls(
-            event_id=str(uuid.uuid4()),
-            produced_at=datetime.now(timezone.utc).isoformat(),
-            payload=CrawlCompletedPayload(
-                audit_id=audit_id,
-                project_id=project_id,
-                root_url=root_url,
-                mode=mode,
-                summary=summary,
-                pages=pages,
-                content_text=content_text,
-            ),
-        )
-
-    def to_bytes(self) -> bytes:
-        return json.dumps(self.model_dump(), ensure_ascii=False).encode("utf-8")
+    audit_id: str
+    project_id: str | None
+    root_url: str
+    mode: str
+    summary: dict
+    pages: list[dict]
+    content_text: str
 
 
-async def publish_crawl_completed(
-    *,
-    audit_id: str,
-    project_id: str | None,
-    root_url: str,
-    mode: str,
-    summary: dict,
-    pages: list[dict],
-    content_text: str,
-) -> None:
-    if not settings.rabbitmq_url:
-        return
+def enqueue_crawl_completed(session: Session, outcome: CrawlOutcome) -> dict:
+    """Кладёт CrawlCompleted в outbox текущей транзакции. Коммит за вызывающим.
 
-    event = CrawlCompletedEvent.build(
-        audit_id=audit_id,
-        project_id=project_id,
-        root_url=root_url,
-        mode=mode,
-        summary=summary,
-        pages=pages,
-        content_text=content_text,
+    Один аудит даёт одно событие: повторная запись того же `audit_id` не создаёт второе сообщение."""
+    payload = CrawlCompletedPayload(**outcome.__dict__)
+    draft = EnvelopeDraft(
+        event_type="CrawlCompleted", aggregate_id=outcome.audit_id, project_id=outcome.project_id,
+        payload=payload.model_dump(), occurred_at=datetime.now(timezone.utc),
     )
-    headers = {
-        "event_type": event.event_name,
-        "event_id": event.event_id,
-    }
-
-    conn = await aio_pika.connect_robust(settings.rabbitmq_url)
-    async with conn:
-        ch = await conn.channel()
-        ex = await ch.declare_exchange(EXCHANGE_NAME, aio_pika.ExchangeType.TOPIC, durable=True)
-        msg = aio_pika.Message(
-            body=event.to_bytes(),
-            content_type="application/json",
-            delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
-            headers=headers,
-        )
-        await ex.publish(msg, routing_key=ROUTING_KEY)
+    return publish_event(session, PRODUCER, draft)

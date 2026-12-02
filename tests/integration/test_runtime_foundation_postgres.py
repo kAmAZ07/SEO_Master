@@ -54,8 +54,9 @@ def test_local_prepare_migrates_empty_database_and_preserves_existing_runtime_ro
                                    "WHERE oid='public.management_alembic_version'::regclass") == MIGRATOR
             database.run("INSERT INTO reporting_schema.reports (report_id, root_url, data) "
                          "VALUES ('keep', 'https://example.test/', '{\"kept\": true}')")
-            # Structural fixture for the ACL once AL-11 owns this relation.
-            database.run(f"SET LOCAL ROLE {MIGRATOR}; CREATE TABLE public.event_outbox (id integer PRIMARY KEY, body jsonb)")
+            # public.event_outbox is created by the AL-11 migration and must be owned by the migrator.
+            assert database.scalar("SELECT pg_get_userbyid(relowner) FROM pg_class "
+                                   "WHERE oid='public.event_outbox'::regclass") == MIGRATOR
             prepare_local()
             assert database.scalar("SELECT data->>'kept' FROM reporting_schema.reports WHERE report_id='keep'") == "true"
             assert database.scalar("SELECT NOT has_table_privilege(:role, 'public.alembic_version', 'UPDATE')",
@@ -69,9 +70,13 @@ def test_local_prepare_migrates_empty_database_and_preserves_existing_runtime_ro
             try:
                 with runtime.begin() as connection:
                     require_client_schema(connection)
-                    connection.exec_driver_sql("INSERT INTO public.event_outbox VALUES (1, '{}')")
-                    connection.exec_driver_sql("UPDATE public.event_outbox SET body='{\"changed\": true}'")
-                    assert connection.scalar(text("SELECT body->>'changed' FROM public.event_outbox")) == "true"
+                    connection.exec_driver_sql(
+                        "INSERT INTO public.event_outbox (event_id, producer, event_type, routing_key, "
+                        "aggregate_id, aggregate_version, envelope) VALUES "
+                        "('00000000-0000-4000-8000-000000000001', 'runtime-acl', 'TaskCreated', "
+                        "'task.created', 'acl-probe', 1, '{}')")
+                    connection.exec_driver_sql("UPDATE public.event_outbox SET attempts = attempts + 1")
+                    assert connection.scalar(text("SELECT attempts FROM public.event_outbox")) == 1
                     connection.exec_driver_sql("DELETE FROM public.event_outbox")
                 with runtime.begin() as connection, pytest.raises(DBAPIError):
                     connection.exec_driver_sql("CREATE TABLE public.forbidden (id int)")

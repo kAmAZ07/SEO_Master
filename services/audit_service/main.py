@@ -1,12 +1,15 @@
 import asyncio
 import time
 import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Type
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.logging_config import get_logger
 
@@ -38,17 +41,33 @@ from services.audit_service.public_policy import (
 )
 from services.audit_service.public_view import build_public_view, is_expired
 from services.audit_service.page_evidence import attach_page_evidence
+from services.audit_service.recovery import (
+    LeaseLost,
+    lease_held,
+    RunLease,
+    new_run_token,
+    run_with_lease,
+    stamp_claimed_run,
+    sweep_orphaned_full_audits,
+)
+from shared.projects.authorization_state import is_fresh
 from shared.projects.claims import hash_claim_token, new_claim_token
+from shared.projects.scope import ScopeError, parse_scope
 
 logger = get_logger(__name__)
 
 app = FastAPI(title="Audit Service", version="0.1.0")
+AuditModel = type[PublicAuditResult] | type[CrawlResult]
+AuditRunner = Callable[..., Awaitable[dict]]
 
 # Ссылки на фоновые задания: без них сборщик мусора может прервать задачу, а отмена не найдёт её.
 _JOBS: dict[str, asyncio.Task] = {}
 _SLOTS: dict[int, asyncio.Semaphore] = {}
 _ORPHAN_AFTER = timedelta(seconds=PUBLIC_JOB_DEADLINE_S + 30)
 _PROGRESS_MIN_INTERVAL_S = 0.5
+_QUEUE_POLL_SECONDS = 1.0
+_ORPHAN_SWEEP_SECONDS = 30.0
+_FULL_CONCURRENT_JOBS = 1
 
 
 def _public_slots() -> asyncio.Semaphore:
@@ -68,12 +87,24 @@ async def _startup() -> None:
     await init_db()
     await purge_expired_public_audits()
     await recover_orphaned_public_audits()
-    asyncio.create_task(maybe_start_task_created_consumer())
+    await sweep_orphaned_full_audits(get_session)
+    stop_dispatch = asyncio.Event()
+    app.state.stop_audit_dispatch = stop_dispatch
+    app.state.audit_dispatcher = asyncio.create_task(_dispatch_saved_audits(stop_dispatch))
+    app.state.task_created_consumer = asyncio.create_task(maybe_start_task_created_consumer())
     app.state.outbox_relay, app.state.outbox_stop = start_relay(async_db_runner(get_session), settings.rabbitmq_url)
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
+    app.state.stop_audit_dispatch.set()
+    app.state.task_created_consumer.cancel()
+    await asyncio.gather(app.state.audit_dispatcher, app.state.task_created_consumer, return_exceptions=True)
+    tasks = list(_JOBS.values())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    _SLOTS.pop(id(asyncio.get_running_loop()), None)
     await stop_relay(getattr(app.state, "outbox_relay", None), getattr(app.state, "outbox_stop", None))
 
 
@@ -92,11 +123,121 @@ async def recover_orphaned_public_audits() -> int:
     async with get_session() as session:
         result = await session.execute(
             update(PublicAuditResult)
-            .where(PublicAuditResult.status.in_(("queued", "running")), PublicAuditResult.updated_at < cutoff)
+            .where(PublicAuditResult.status == "running", PublicAuditResult.updated_at < cutoff)
             .values(status="failed", summary={"error_code": "interrupted"}, updated_at=datetime.now(timezone.utc))
         )
         await session.commit()
     return result.rowcount or 0
+
+
+def _schedule_audit(audit_id: str, row_cls: AuditModel, runner: AuditRunner) -> None:
+    current = _JOBS.get(audit_id)
+    if current is not None and not current.done():
+        return
+    task = asyncio.create_task(
+        _run_audit_background(audit_id=audit_id, row_cls=row_cls, runner=runner),
+        name=row_cls.__tablename__,
+    )
+    _JOBS[audit_id] = task
+
+    def release(finished: asyncio.Task) -> None:
+        if _JOBS.get(audit_id) is finished:
+            _JOBS.pop(audit_id)
+        if not finished.cancelled() and finished.exception() is not None:
+            logger.error("Audit worker stopped unexpectedly", extra={"audit_id": audit_id})
+
+    task.add_done_callback(release)
+
+
+async def _dispatch_saved_audits(stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    next_sweep = loop.time() + _ORPHAN_SWEEP_SECONDS
+    while not stop.is_set():
+        try:
+            if loop.time() >= next_sweep:
+                await recover_orphaned_public_audits()
+                await sweep_orphaned_full_audits(get_session)
+                next_sweep = loop.time() + _ORPHAN_SWEEP_SECONDS
+            await _dispatch_queued_audits(PublicAuditResult, run_public_audit_pipeline, PUBLIC_MAX_CONCURRENT_JOBS, stop)
+            await _dispatch_queued_audits(CrawlResult, run_full_audit_pipeline, _FULL_CONCURRENT_JOBS, stop)
+        except Exception as exc:
+            logger.warning("Audit dispatch unavailable", extra={"error_type": type(exc).__name__})
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=_QUEUE_POLL_SECONDS)
+        except asyncio.TimeoutError:
+            continue
+
+
+async def _dispatch_queued_audits(row_cls: AuditModel, runner: AuditRunner, slots: int, stop: asyncio.Event) -> None:
+    active = {audit_id for audit_id, task in _JOBS.items()
+              if task.get_name() == row_cls.__tablename__ and not task.done()}
+    if stop.is_set() or len(active) >= slots:
+        return
+    mode = "public" if row_cls is PublicAuditResult else "full"
+    query = select(row_cls.audit_id).where(row_cls.mode == mode, row_cls.status == "queued", row_cls.audit_id.not_in(active))
+    if row_cls is PublicAuditResult:
+        query = query.where(row_cls.created_at >= datetime.now(timezone.utc) - PUBLIC_RETENTION)
+    query = query.order_by(row_cls.created_at, row_cls.audit_id).limit(slots - len(active))
+    async with get_session() as session:
+        audit_ids = (await session.execute(query)).scalars().all()
+    if stop.is_set():
+        return
+    for audit_id in audit_ids:
+        _schedule_audit(audit_id, row_cls, runner)
+
+
+async def _claim_queued_audit(audit_id: str, row_cls: AuditModel, run_token: str | None = None) -> bool:
+    now = datetime.now(timezone.utc)
+    claim = update(row_cls).where(row_cls.audit_id == audit_id, row_cls.status == "queued")
+    if row_cls is PublicAuditResult:
+        claim = claim.where(row_cls.created_at >= now - PUBLIC_RETENTION)
+    async with get_session() as session:
+        if row_cls is CrawlResult:
+            await _lock_full_audit_authority(session)
+        row = (await session.execute(
+            claim.values(status="running", updated_at=now).returning(row_cls.project_id, row_cls.root_url)
+        )).one_or_none()
+        if row is None:
+            return False
+        denial = await _full_audit_denial(session, row.project_id, row.root_url) if row_cls is CrawlResult else None
+        if denial is not None:
+            await session.execute(
+                update(CrawlResult)
+                .where(CrawlResult.audit_id == audit_id, CrawlResult.project_id == row.project_id)
+                .values(status="failed", summary={"error_code": denial})
+            )
+        elif run_token is not None and row_cls is CrawlResult:
+            await stamp_claimed_run(session, audit_id, run_token)
+        await session.commit()
+    return denial is None
+
+
+async def _lock_full_audit_authority(session: AsyncSession) -> None:
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+    await session.execute(text("SET LOCAL lock_timeout='5s'"))
+    # Use the existing producer trigger's key before the crawl_results UPDATE takes a shared lock.
+    await session.execute(text("SELECT pg_advisory_xact_lock(74219031109004)"))
+
+
+async def _full_audit_denial(session: AsyncSession, project_id: str, root_url: str) -> str | None:
+    binding = (await session.execute(text("""
+        SELECT p.origin, p.path_prefix, a.status, a.verified_at
+        FROM audit_schema.projects p
+        JOIN audit_schema.domain_authorizations a
+          ON a.project_id = p.id AND a.workspace_id = p.workspace_id
+         AND a.scope_origin = p.origin AND a.scope_path_prefix = p.path_prefix
+        WHERE p.id = :project_id AND p.status = 'active'
+          AND a.status = 'verified' AND a.revoked_at IS NULL
+    """), {"project_id": project_id})).one_or_none()
+    if binding is None or not is_fresh(
+        binding.status, binding.verified_at, settings.domain_verification_fresh_days, datetime.now(timezone.utc),
+    ):
+        return "project_authorization_required"
+    try:
+        scope = parse_scope(binding.origin + binding.path_prefix)
+    except ScopeError:
+        return "project_scope_changed"
+    return None if scope.contains(root_url) else "project_scope_changed"
 
 
 @app.get("/health")
@@ -150,9 +291,8 @@ def _build_content_snapshot(result: dict) -> str:
 async def _enqueue_audit(
     *,
     payload: PublicAuditRequest | FullAuditRequest,
-    row_cls: Type[PublicAuditResult] | Type[CrawlResult],
+    row_cls: AuditModel,
     mode: str,
-    runner,
     audit_id: str | None = None,
     extra_options: dict | None = None,
     claim_token_hash: str | None = None,
@@ -191,9 +331,6 @@ async def _enqueue_audit(
         session.add(row)
         await session.commit()
 
-    task = asyncio.create_task(_run_audit_background(audit_id=audit_id, row_cls=row_cls, runner=runner))
-    _JOBS[audit_id] = task
-    task.add_done_callback(lambda _t, key=audit_id: _JOBS.pop(key, None))
     return AuditQueuedResponse(audit_id=audit_id, status="queued", mode=mode, project_id=payload.project_id)
 
 
@@ -205,7 +342,6 @@ async def start_public_audit(payload: PublicAuditRequest) -> PublicAuditResponse
         payload=payload,
         row_cls=PublicAuditResult,
         mode="public",
-        runner=run_public_audit_pipeline,
         claim_token_hash=hash_claim_token(claim_token),
     )
     return PublicAuditResponse(**queued.model_dump(), claim_token=claim_token)
@@ -219,18 +355,24 @@ async def start_full_audit(payload: FullAuditRequest) -> FullAuditResponse:
                 payload=payload,
                 row_cls=CrawlResult,
                 mode="full",
-                runner=run_full_audit_pipeline,
             )
         ).model_dump()
     )
 
 
-async def _update_row(audit_id: str, row_cls, *, event: CrawlOutcome | None = None, **values) -> bool:
-    """Обновляет строку задания. С `event` событие CrawlCompleted попадает в outbox той же транзакции."""
+async def _update_row(
+    audit_id: str, row_cls, *, event: CrawlOutcome | None = None, run_token: str | None = None, **values,
+) -> bool:
+    """Обновляет строку задания. С `event` событие CrawlCompleted попадает в outbox той же транзакции.
+
+    С `run_token` запись допускается только запуску, который держит задание (см. recovery.py).
+    """
     async with get_session() as session:
         res = await session.execute(select(row_cls).where(row_cls.audit_id == audit_id).with_for_update())
         row = res.scalar_one_or_none()
         if row is None or row.status in FINAL_STATUSES:
+            return False
+        if run_token is not None and not lease_held(row.options, run_token):
             return False
         if row_cls is CrawlResult and "pages" in values:
             values["pages"] = attach_page_evidence(
@@ -247,7 +389,7 @@ async def _update_row(audit_id: str, row_cls, *, event: CrawlOutcome | None = No
     return True
 
 
-def _progress_writer(audit_id: str, row_cls):
+def _progress_writer(audit_id: str, row_cls, run_token: str | None = None):
     """Запись этапа и счётчиков в строку задания. Частые обновления одного этапа прореживаются."""
     state = {"stage": None, "at": 0.0}
 
@@ -257,10 +399,12 @@ def _progress_writer(audit_id: str, row_cls):
             return
         state.update(stage=stage, at=now)
         async with get_session() as session:
-            res = await session.execute(select(row_cls).where(row_cls.audit_id == audit_id))
+            res = await session.execute(select(row_cls).where(row_cls.audit_id == audit_id).with_for_update())
             row = res.scalar_one_or_none()
             if row is None or row.status != "running":
-                return
+                raise asyncio.CancelledError
+            if run_token is not None and not lease_held(row.options, run_token):
+                raise LeaseLost(audit_id)
             row.summary = {**(row.summary or {}), "progress": {"stage": stage, **counters}}
             row.updated_at = datetime.now(timezone.utc)
             await session.commit()
@@ -268,53 +412,97 @@ def _progress_writer(audit_id: str, row_cls):
     return _write
 
 
-async def _finalize(audit_id: str, row_cls, status: str, summary: dict, *, event: CrawlOutcome | None = None, **extra) -> bool:
-    return await _update_row(audit_id, row_cls, event=event, status=status, summary=summary, **extra)
+async def _finalize(
+    audit_id: str, row_cls, status: str, summary: dict, *,
+    event: CrawlOutcome | None = None, run_token: str | None = None, **extra,
+) -> bool:
+    return await _update_row(audit_id, row_cls, event=event, run_token=run_token, status=status, summary=summary, **extra)
+
+
+@dataclass
+class _Run:
+    """Состояние одного запуска задания в этом процессе. Токен есть только у полных аудитов."""
+
+    audit_id: str
+    row_cls: AuditModel
+    lease: RunLease | None
+    claimed: bool = False
+
+    @property
+    def token(self) -> str | None:
+        return None if self.lease is None else self.lease.token
+
+
+async def _execute(run: _Run, runner: AuditRunner) -> dict | None:
+    slot = _public_slots() if run.lease is None else None
+    if slot is not None:
+        await slot.acquire()
+    try:
+        run.claimed = await _claim_queued_audit(run.audit_id, run.row_cls, run.token)
+        if not run.claimed:
+            return None
+        writer = _progress_writer(run.audit_id, run.row_cls, run.token)
+        await writer("starting")
+        job = runner(audit_id=run.audit_id, on_progress=writer)
+        if run.lease is None:
+            # Жёсткая граница времени публичного задания; бюджет внутри пайплайна заканчивается раньше.
+            return await asyncio.wait_for(job, PUBLIC_JOB_DEADLINE_S)
+        return await asyncio.wait_for(run_with_lease(job, run.lease), settings.full_audit_deadline_s)
+    finally:
+        if slot is not None:
+            slot.release()
+
+
+async def _on_cancelled(run: _Run) -> None:
+    if not run.claimed:
+        return
+    if run.lease is None:
+        await _finalize(run.audit_id, run.row_cls, "failed", {"error_code": "interrupted"})
+    else:
+        # Остановка сервиса: полный аудит не теряется, а возвращается в очередь (ТЗ §7.2).
+        await run.lease.release_for_restart()
 
 
 async def _run_audit_background(
     *,
     audit_id: str,
-    row_cls: Type[PublicAuditResult] | Type[CrawlResult],
-    runner,
+    row_cls: AuditModel,
+    runner: AuditRunner,
 ) -> None:
-    public = row_cls is PublicAuditResult
-    result: dict | None = None
+    lease = None if row_cls is PublicAuditResult else RunLease(audit_id, new_run_token(), get_session)
+    run = _Run(audit_id, row_cls, lease)
     try:
-        slot = _public_slots() if public else None
-        if slot is not None:
-            await slot.acquire()
-        try:
-            if not await _update_row(audit_id, row_cls, status="running"):
-                return
-            writer = _progress_writer(audit_id, row_cls)
-            await writer("starting")
-            job = runner(audit_id=audit_id, on_progress=writer)
-            # Жёсткая граница времени публичного задания; бюджет внутри пайплайна заканчивается раньше.
-            result = await (asyncio.wait_for(job, PUBLIC_JOB_DEADLINE_S) if public else job)
-        finally:
-            if slot is not None:
-                slot.release()
+        result = await _execute(run, runner)
     except asyncio.CancelledError:
-        await _finalize(audit_id, row_cls, "cancelled", {"error_code": "cancelled"})
+        await _on_cancelled(run)
+        return
+    except LeaseLost:
+        logger.warning("Audit lease lost; worker stopped without writing", extra={"audit_id": audit_id})
         return
     except asyncio.TimeoutError:
-        await _finalize(audit_id, row_cls, "failed", {"error_code": "deadline_exceeded"})
+        if not run.claimed:
+            raise
+        await _finalize(audit_id, row_cls, "failed", {"error_code": "deadline_exceeded"}, run_token=run.token)
         return
-    except Exception as e:
-        logger.exception("Audit failed", extra={"audit_id": audit_id})
+    except Exception:
+        if not run.claimed:
+            raise
         # Текст исключения может содержать внутренние адреса и пути: наружу идёт только код.
-        summary = {"error_code": "internal_error"} if public else {"error": str(e)}
-        await _finalize(audit_id, row_cls, "failed", summary)
+        logger.exception("Audit failed", extra={"audit_id": audit_id})
+        await _finalize(audit_id, row_cls, "failed", {"error_code": "internal_error"}, run_token=run.token)
         return
+    if result is not None:
+        await _save_result(run, result)
 
+
+async def _save_result(run: _Run, result: dict) -> None:
     outcome = result.get("outcome", "completed")
     if outcome not in FINAL_STATUSES:
         outcome = "completed"
-    extra = {"crawled_at": datetime.now(timezone.utc)} if row_cls is CrawlResult else {}
+    extra = {"crawled_at": datetime.now(timezone.utc)} if run.row_cls is CrawlResult else {}
     summary = {**result["summary"], "progress": {"stage": "done"}}
     completed = CrawlOutcome(
-        audit_id=audit_id,
+        audit_id=run.audit_id,
         project_id=result.get("project_id"),
         root_url=result["root_url"],
         mode=result.get("mode", "public"),
@@ -323,15 +511,20 @@ async def _run_audit_background(
         content_text=_build_content_snapshot(result),
     )
     event = completed if outcome in ("completed", "partial") else None
+    save = dict(findings=result["findings"], pages=result["pages"], run_token=run.token, **extra)
     try:
         # Итог и событие CrawlCompleted сохраняются одной транзакцией (outbox); отправляет relay.
-        await _finalize(audit_id, row_cls, outcome, summary, findings=result["findings"], pages=result["pages"], event=event, **extra)
+        saved = await _finalize(run.audit_id, run.row_cls, outcome, summary, event=event, **save)
     except Exception:
         if event is None:
             raise
         # Событие не должно стоить результата: невалидное событие логируется, итог аудита сохраняется без него.
-        logger.exception("CrawlCompleted could not be queued; saving the audit result without it", extra={"audit_id": audit_id})
-        await _finalize(audit_id, row_cls, outcome, summary, findings=result["findings"], pages=result["pages"], **extra)
+        logger.exception("CrawlCompleted could not be queued; saving the audit result without it",
+                         extra={"audit_id": run.audit_id})
+        saved = await _finalize(run.audit_id, run.row_cls, outcome, summary, **save)
+    if not saved:
+        logger.warning("Audit result was not saved: the job is no longer held by this worker",
+                       extra={"audit_id": run.audit_id})
 
 
 async def _get_audit_row(audit_id: str) -> PublicAuditResult | CrawlResult | None:
@@ -343,6 +536,10 @@ async def _get_audit_row(audit_id: str) -> PublicAuditResult | CrawlResult | Non
 
         full_res = await session.execute(select(CrawlResult).where(CrawlResult.audit_id == audit_id))
         return full_res.scalar_one_or_none()
+
+
+def _queued_view(row: PublicAuditResult | CrawlResult) -> AuditQueuedResponse:
+    return AuditQueuedResponse(audit_id=row.audit_id, status=row.status, mode=row.mode, project_id=row.project_id)
 
 
 async def queue_full_audit_for_task_created(
@@ -357,12 +554,7 @@ async def queue_full_audit_for_task_created(
     audit_id = f"task-{task_id}"
     existing = await _get_audit_row(audit_id)
     if existing is not None:
-        return AuditQueuedResponse(
-            audit_id=existing.audit_id,
-            status=existing.status,
-            mode=existing.mode,
-            project_id=existing.project_id,
-        )
+        return _queued_view(existing)
 
     payload = FullAuditRequest(
         project_id=project_id,
@@ -371,19 +563,25 @@ async def queue_full_audit_for_task_created(
         platform=str((metadata or {}).get("platform") or "generic"),
         seeds=[str(seed) for seed in ((metadata or {}).get("seed_urls") or []) if seed],
     )
-    return await _enqueue_audit(
-        payload=payload,
-        row_cls=CrawlResult,
-        mode="full",
-        runner=run_full_audit_pipeline,
-        audit_id=audit_id,
-        extra_options={
-            "trigger": "task_created",
-            "source_task_id": task_id,
-            "source_task_type": task_type,
-            "correlation_id": correlation_id,
-        },
-    )
+    try:
+        return await _enqueue_audit(
+            payload=payload,
+            row_cls=CrawlResult,
+            mode="full",
+            audit_id=audit_id,
+            extra_options={
+                "trigger": "task_created",
+                "source_task_id": task_id,
+                "source_task_type": task_type,
+                "correlation_id": correlation_id,
+            },
+        )
+    except IntegrityError:
+        # Параллельная доставка того же TaskCreated успела раньше: ключ `task-{id}` уникален в БД.
+        existing = await _get_audit_row(audit_id)
+        if existing is None:
+            raise
+        return _queued_view(existing)
 
 
 async def _get_public_row(audit_id: str) -> PublicAuditResult:
@@ -408,19 +606,11 @@ async def cancel_public_audit(audit_id: str) -> dict:
     row = await _get_public_row(audit_id)
     if row.status in FINAL_STATUSES:
         return build_public_view(row)
+    cancelled = await _finalize(audit_id, PublicAuditResult, "cancelled", {"error_code": "cancelled"})
     task = _JOBS.get(audit_id)
-    if task is not None and not task.done():
+    if cancelled and task is not None and not task.done():
         task.cancel()
-        try:
-            await task
-        except BaseException:  # noqa: BLE001 - отмена завершает задачу исключением
-            pass
-        # Задача, отменённая до первого запуска, не успевает записать конечное состояние сама.
-        if (await _get_public_row(audit_id)).status not in FINAL_STATUSES:
-            await _finalize(audit_id, PublicAuditResult, "cancelled", {"error_code": "cancelled"})
-    else:
-        # Задание не принадлежит этому процессу (перезапуск, другая реплика): закрываем запись.
-        await _finalize(audit_id, PublicAuditResult, "cancelled", {"error_code": "cancelled"})
+        await asyncio.gather(task, return_exceptions=True)
     return build_public_view(await _get_public_row(audit_id))
 
 

@@ -13,6 +13,7 @@ from services.audit_service.analyzers.schema_validator import validate_jsonld
 from services.audit_service.analyzers.robots_checker import fetch_robots
 from services.audit_service.analyzers.sitemap_checker import check_sitemap
 from services.audit_service.analyzers.cwv_analyzer import analyze_cwv_detailed
+from services.audit_service.config import settings
 from services.audit_service.db.session import get_session
 from services.audit_service.db.models import CrawlResult, PublicAuditResult
 from services.audit_service.netio import AuditFetcher, Budget, BudgetExhausted
@@ -821,6 +822,7 @@ async def run_audit_core(
         fetcher=navigation,
         robots=robots,
         on_progress=on_progress,
+        seeds=[] if public else list(options.get("seeds") or []),
     )
     pages = crawled["pages"]
     summary.update(crawled["summary"])
@@ -941,6 +943,18 @@ async def run_audit_core(
     }
 
 
+# Запас на сборку результата после мягкого дедлайна полного аудита (ТЗ §7.2).
+_FULL_FINALIZE_MARGIN_S = 60.0
+
+
+def _job_budget(public: bool) -> Budget:
+    """Мягкий дедлайн заканчивается раньше жёсткого, поэтому просроченный обход даёт partial, а не сбой."""
+    if public:
+        return Budget(deadline_s=PUBLIC_JOB_DEADLINE_S - PUBLIC_FINALIZE_MARGIN_S)
+    soft_deadline = max(1.0, settings.full_audit_deadline_s - _FULL_FINALIZE_MARGIN_S)
+    return Budget(deadline_s=soft_deadline, max_page_requests=100_000, max_aux_requests=100_000)
+
+
 async def _run_audit_pipeline(
     audit_id: str,
     *,
@@ -952,15 +966,13 @@ async def _run_audit_pipeline(
     row = await _load_audit_row(audit_id, row_cls)
     public = row.mode == "public"
     if fetcher is None:
-        budget = Budget(deadline_s=PUBLIC_JOB_DEADLINE_S - PUBLIC_FINALIZE_MARGIN_S) if public else Budget(
-            deadline_s=None, max_page_requests=100_000, max_aux_requests=100_000
-        )
-        fetcher = AuditFetcher.create(budget=budget)
+        fetcher = AuditFetcher.create(budget=_job_budget(public))
     return await run_audit_core(
         root_url=row.root_url,
         mode=row.mode,
         project_id=row.project_id,
-        options=row.options or {},
+        # Seed полного аудита лежат в отдельной колонке; публичный режим их не использует.
+        options={**(row.options or {}), "seeds": [] if public else list(row.seeds or [])},
         fetcher=fetcher,
         include_external_data=include_external_data,
         on_progress=on_progress,

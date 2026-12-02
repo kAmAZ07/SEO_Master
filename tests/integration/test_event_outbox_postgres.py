@@ -34,7 +34,17 @@ pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="TEST_PG_ADMIN_URL is not 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "11111111-1111-4111-8111-111111111111"
 # Строки получают available_at = NOW() сервера БД, поэтому «сейчас» теста берётся с запасом от реальных часов.
+# Значение пересчитывается перед каждым тестом (фикстура `fresh_now`): при общем прогоне модуль импортируется
+# за минуты до своих тестов, и время импорта успевает оказаться раньше available_at новых строк.
 NOW = datetime.now(timezone.utc) + timedelta(seconds=30)
+
+
+@pytest.fixture(autouse=True)
+def fresh_now():
+    global NOW
+    NOW = datetime.now(timezone.utc) + timedelta(seconds=30)
+
+
 CONFIG = ResilientConsumerConfig("it-consumer", "it.queue", "audit.crawl.completed")
 
 ALEMBIC_RUNNER = (

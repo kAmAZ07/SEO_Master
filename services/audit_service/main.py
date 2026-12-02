@@ -42,7 +42,7 @@ from services.audit_service.public_policy import (
     public_options,
 )
 from services.audit_service.public_view import build_public_view, is_expired
-from services.audit_service.page_evidence import attach_page_evidence
+from services.audit_service.page_evidence import attach_page_evidence, corpus_fields
 from services.audit_service.recovery import (
     LeaseLost,
     lease_held,
@@ -267,29 +267,22 @@ def _compact_pages(pages: list) -> list[dict]:
                 "description": page.get("description"),
                 "h1": page.get("h1"),
                 "error": page.get("error"),
+                **corpus_fields(page),
             }
         )
     return compacted
 
 
-def _build_content_snapshot(result: dict) -> str:
+def _build_content_snapshot(compact_pages: list[dict]) -> str:
+    """Текст для анализа Semantic: основной текст страниц, а при его отсутствии мета-поля. Тексты находок
+    аудита в контент не входят: это сообщения приложения, а не содержимое сайта."""
     parts: list[str] = []
-    for page in result.get("pages", [])[:10]:
-        if not isinstance(page, dict):
+    for page in compact_pages:
+        text = page.get("text")
+        if text:
+            parts.append(text)
             continue
-        parts.extend(
-            [
-                str(page.get("title") or ""),
-                str(page.get("description") or ""),
-                str(page.get("h1") or ""),
-            ]
-        )
-
-    for finding in result.get("findings", [])[:20]:
-        if not isinstance(finding, dict):
-            continue
-        parts.append(str(finding.get("title") or finding.get("description") or finding.get("code") or ""))
-
+        parts.extend(str(page.get(key) or "") for key in ("title", "description", "h1"))
     return "\n".join(part for part in parts if part).strip()
 
 
@@ -506,14 +499,15 @@ async def _save_result(run: _Run, result: dict) -> None:
         outcome = "completed"
     extra = {"crawled_at": datetime.now(timezone.utc)} if run.row_cls is CrawlResult else {}
     summary = {**result["summary"], "progress": {"stage": "done"}}
+    compact_pages = _compact_pages(result["pages"])
     completed = CrawlOutcome(
         audit_id=run.audit_id,
         project_id=result.get("project_id"),
         root_url=result["root_url"],
         mode=result.get("mode", "public"),
         summary=result["summary"],
-        pages=_compact_pages(result["pages"]),
-        content_text=_build_content_snapshot(result),
+        pages=compact_pages,
+        content_text=_build_content_snapshot(compact_pages),
     )
     event = completed if outcome in ("completed", "partial") else None
     save = dict(findings=result["findings"], pages=result["pages"], run_token=run.token, **extra)

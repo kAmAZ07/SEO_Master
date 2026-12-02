@@ -11,7 +11,11 @@ from services.semantic_service.config import settings
 from services.semantic_service.db.session import init_db, get_session
 from services.semantic_service.db.models import FFScoreRow, EEATScoreRow, ContentDraftRow, SemanticAnalysisRow
 from services.semantic_service.schemas.ff_score import FFScoreRequest, FFScoreResponse
-from services.semantic_service.schemas.analysis import SemanticAnalysisRequest, SemanticAnalysisResponse
+from services.semantic_service.schemas.analysis import (
+    InternalLinksRequest,
+    SemanticAnalysisRequest,
+    SemanticAnalysisResponse,
+)
 from services.semantic_service.schemas.eeat import EEATRequest, EEATResponse
 from services.semantic_service.scoring.assemble import StoredAnalysis, build_ff_readings, eeat_signals_from_request
 from services.semantic_service.scoring.ff_score_calculator import calculate_ff_score
@@ -25,6 +29,7 @@ from services.semantic_service.events.crawl_completed_handler import maybe_start
 from services.semantic_service.events.task_created_handler import maybe_start_task_created_consumer
 from services.event_alerts import start_alerts
 from services.event_health import events_router
+from services.semantic_service.analysis.internal_links import suggest_internal_links
 from services.semantic_service.analysis.pipeline import create_semantic_analysis
 from services.semantic_service.proposals.facts import ProposalRequest
 from services.semantic_service.proposals.generator import generate_proposals
@@ -148,9 +153,20 @@ async def analyze_semantic(payload: SemanticAnalysisRequest) -> SemanticAnalysis
         content_text=payload.content_text,
         pages=payload.pages,
         keywords=payload.keywords,
+        keyword_source=payload.keyword_source,
+        reference_corpus=[item.model_dump() for item in payload.reference_corpus],
         serp_top10_texts=payload.serp_top10_texts,
     )
     return SemanticAnalysisResponse(**result)
+
+
+@app.post("/semantic/internal-links")
+async def internal_links(payload: InternalLinksRequest) -> dict:
+    """Предложения внутренней перелинковки по переданному корпусу страниц проекта (ТЗ §9.2). Ничего не
+    публикует и не сохраняет: каждое предложение это ручная задача (`execution_mode = manual`)."""
+    return suggest_internal_links(
+        [page.model_dump() for page in payload.pages], str(payload.root_url), payload.forbidden_urls
+    )
 
 
 @app.post("/semantic/ff-score", response_model=FFScoreResponse)

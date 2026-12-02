@@ -67,21 +67,32 @@ class OptimizationSaga:
         }
 
     @staticmethod
+    def _page_text(page: dict) -> str:
+        """Основной текст страницы: поле `text` либо текст из запечатанного `page_evidence`."""
+        direct = page.get("text")
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+        evidence = page.get("page_evidence")
+        snapshot = evidence.get("snapshot") if isinstance(evidence, dict) else None
+        facts = snapshot.get("facts") if isinstance(snapshot, dict) else None
+        text = facts.get("text") if isinstance(facts, dict) else None
+        return text.strip() if isinstance(text, str) else ""
+
+    @staticmethod
     def _build_content_text(crawl_result: dict) -> str:
+        """Текст страниц для анализа: основной текст, а без него title, description и h1. Сообщения аудита
+        (находки) в контент не входят: это текст приложения, а не сайта."""
         pages = crawl_result.get("pages", []) if isinstance(crawl_result, dict) else []
-        findings = crawl_result.get("findings", []) if isinstance(crawl_result, dict) else []
 
         content_parts = []
         for page in pages[:10]:
             if not isinstance(page, dict):
                 continue
-            content_parts.append(str(page.get("title") or ""))
-            content_parts.append(str(page.get("description") or ""))
-            content_parts.append(str(page.get("h1") or ""))
-        for finding in findings[:20]:
-            if not isinstance(finding, dict):
+            text = OptimizationSaga._page_text(page)
+            if text:
+                content_parts.append(text)
                 continue
-            content_parts.append(str(finding.get("message") or finding.get("title") or finding.get("description") or ""))
+            content_parts.extend(str(page.get(key) or "") for key in ("title", "description", "h1"))
 
         return "\n".join(part for part in content_parts if part).strip()
 

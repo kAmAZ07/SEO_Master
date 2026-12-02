@@ -35,6 +35,7 @@ async def _handle_event(session, event: dict) -> None:
         content_text=payload.get("content_text"),
         pages=payload.get("pages", []),
         serp_top10_texts=payload.get("serp_top10_texts", []),
+        reference_corpus=payload.get("reference_corpus", []),
         keywords=payload.get("keywords", []),
     )
     session.add(analysis_row(analysis))

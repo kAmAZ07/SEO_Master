@@ -103,7 +103,7 @@ def _semantic_distance(analysis: StoredAnalysis | None) -> Reading:
         return unavailable("semantic_distance", "serp_top10_texts_missing")
     value = data.get("semantic_distance")
     if value is None:
-        return unavailable("semantic_distance", "analysis_missing")
+        return unavailable("semantic_distance", data.get("reason") or "analysis_missing")
     return make_reading("semantic_distance", value, availability="derived", source="semantic_analysis", observed_at=analysis.observed_at)
 
 
@@ -115,7 +115,7 @@ def _keyword_coverage(analysis: StoredAnalysis | None) -> Reading:
         return unavailable("keyword_coverage", "keywords_missing")
     value = data.get("coverage")
     if value is None:
-        return unavailable("keyword_coverage", "analysis_missing")
+        return unavailable("keyword_coverage", data.get("reason") or "analysis_missing")
     return make_reading("keyword_coverage", value, availability="derived", source="semantic_analysis", observed_at=analysis.observed_at)
 
 

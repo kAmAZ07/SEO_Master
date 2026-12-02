@@ -45,6 +45,11 @@ class AnalyzeContentRequest(BaseModel):
         return values
 
 
+def _optional_float(value: Any) -> Optional[float]:
+    """Число или `None`: отсутствующая оценка не превращается в 0."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _load_content_history(db: Session, project_ids: List[str], *, limit: int = 50) -> List[Dict[str, Any]]:
     if not project_ids:
         return []
@@ -61,7 +66,7 @@ def _load_content_history(db: Session, project_ids: List[str], *, limit: int = 5
             "id": str((event.event_data or {}).get("analysis_id") or event.id),
             "url": str((event.event_data or {}).get("url") or ""),
             "keyword": str((event.event_data or {}).get("keyword") or ""),
-            "score": float((event.event_data or {}).get("score") or 0),
+            "score": _optional_float((event.event_data or {}).get("score")),
             "projectId": str(event.project_id) if event.project_id else None,
             "analyzedAt": _serialize_datetime(event.created_at) or "",
             "source": "semantic_service",
@@ -88,7 +93,7 @@ def _load_content_history(db: Session, project_ids: List[str], *, limit: int = 5
                 "id": analysis_id,
                 "url": analysis.root_url,
                 "keyword": "",
-                "score": float(keyword_coverage.get("coverage") or 0),
+                "score": _optional_float(keyword_coverage.get("coverage")),
                 "projectId": str(analysis.project_id) if analysis.project_id else None,
                 "analyzedAt": _serialize_datetime(analysis.created_at) or "",
                 "source": "semantic_schema.semantic_analysis",
@@ -98,50 +103,69 @@ def _load_content_history(db: Session, project_ids: List[str], *, limit: int = 5
     return sorted(items, key=lambda item: item.get("analyzedAt") or "", reverse=True)[:limit]
 
 
-def _semantic_analysis_to_content_result(payload: Dict[str, Any], content: str, keyword: str) -> Dict[str, Any]:
-    keyword_coverage = payload.get("keyword_coverage") if isinstance(payload.get("keyword_coverage"), dict) else {}
-    content_gap = payload.get("content_gap") if isinstance(payload.get("content_gap"), dict) else {}
-    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), dict) else {}
+def _word_count_and_density(content: str, keyword: str) -> tuple[int, float]:
     words = [word for word in re.findall(r"\b[\w-]+\b", content, flags=re.UNICODE) if word.strip()]
     normalized_keyword = keyword.strip().lower()
-    keyword_density = 0.0
-    if normalized_keyword and words:
-        keyword_density = (content.lower().count(normalized_keyword) / max(len(words), 1)) * 100.0
-    coverage_score = float(keyword_coverage.get("coverage") or 0.0)
-    missing_keywords = keyword_coverage.get("missing") if isinstance(keyword_coverage.get("missing"), list) else []
+    if not (normalized_keyword and words):
+        return len(words), 0.0
+    return len(words), (content.lower().count(normalized_keyword) / len(words)) * 100.0
+
+
+def _content_recommendations(coverage: Dict[str, Any], gap: Dict[str, Any], unavailable: List[Any]) -> List[Dict[str, str]]:
     recommendations = []
-    if missing_keywords:
-        recommendations.append(
-            {
-                "title": "Улучшите покрытие ключевых слов",
-                "description": "Добавьте в текст отсутствующие целевые термины: " + ", ".join(str(item) for item in missing_keywords[:5]),
-            }
-        )
-    if "serp_top10_texts" in (inputs.get("unavailable") or []):
-        recommendations.append(
-            {
-                "title": "Нет данных о топ-10 выдачи",
-                "description": "Подключите данные SERP, чтобы сравнить текст с лидерами по запросу.",
-            }
-        )
+    missing = coverage.get("missing") if isinstance(coverage.get("missing"), list) else []
+    if missing:
+        recommendations.append({
+            "title": "Улучшите покрытие ключевых слов",
+            "description": "Добавьте в текст отсутствующие целевые термины: " + ", ".join(str(item) for item in missing[:5]),
+        })
+    if "serp_top10_texts" in unavailable:
+        recommendations.append({
+            "title": "Нет эталонного корпуса",
+            "description": "Импортируйте тексты страниц из выдачи с адресом, датой и правом использования, чтобы сравнить текст с лидерами. Без них Content Gap и расстояние не считаются.",
+        })
+    return recommendations
 
-    issues = []
-    gap_missing = content_gap.get("missing_keywords") if isinstance(content_gap.get("missing_keywords"), list) else []
-    if gap_missing:
-        issues.append(
-            {
-                "title": "Обнаружены пробелы в семантике",
-                "description": "Семантический анализ выявил отсутствие важных тематических блоков.",
-            }
-        )
 
+def _content_issues(gap: Dict[str, Any]) -> List[Dict[str, str]]:
+    rows = gap.get("missing_keywords") if isinstance(gap.get("missing_keywords"), list) else []
+    if not rows:
+        return []
+    phrases = ", ".join(str(row.get("phrase")) for row in rows[:5] if isinstance(row, dict))
+    return [{
+        "title": "Обнаружены пробелы в семантике",
+        "description": "Этих фраз нет в тексте, но они есть в эталонных текстах: " + phrases,
+    }]
+
+
+def _semantic_analysis_to_content_result(payload: Dict[str, Any], content: str, keyword: str) -> Dict[str, Any]:
+    coverage = payload.get("keyword_coverage") if isinstance(payload.get("keyword_coverage"), dict) else {}
+    gap = payload.get("content_gap") if isinstance(payload.get("content_gap"), dict) else {}
+    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), dict) else {}
+    reference = inputs.get("reference") if isinstance(inputs.get("reference"), dict) else {}
+    word_count, density = _word_count_and_density(content, keyword)
+    value = coverage.get("coverage")
     return {
-        "score": int(round(max(0.0, min(100.0, coverage_score)))),
-        "wordCount": len(words),
-        "keywordDensity": round(keyword_density, 2),
-        "uniqueness": 0,
-        "recommendations": recommendations,
-        "issues": issues,
+        # Оценка это покрытие ключевых фраз. Нет фраз или текста: `None` и причина, а не 0.
+        "score": int(round(max(0.0, min(100.0, float(value))))) if isinstance(value, (int, float)) else None,
+        "scoreStatus": coverage.get("status") or "unavailable",
+        "scoreReason": coverage.get("reason"),
+        "wordCount": word_count,
+        "keywordDensity": round(density, 2),
+        # Уникальность в Semantic не вычисляется: значения нет, а не 0 %.
+        "uniqueness": None,
+        "keywordCoverage": {key: coverage.get(key) for key in ("coverage", "present", "missing", "total", "version")},
+        "contentGap": {
+            "status": gap.get("status") or "unavailable", "reason": gap.get("reason"), "gap": gap.get("gap"),
+            "missingKeywords": [
+                {"phrase": row.get("phrase"), "referenceDocs": row.get("reference_docs"), "referenceShare": row.get("reference_share")}
+                for row in gap.get("missing_keywords") or [] if isinstance(row, dict)
+            ],
+        },
+        "referenceProvenanceComplete": bool(reference.get("provenance_complete")),
+        "textSource": inputs.get("text_source"),
+        "recommendations": _content_recommendations(coverage, gap, inputs.get("unavailable") or []),
+        "issues": _content_issues(gap),
         "analysisId": payload.get("analysis_id"),
         "source": "semantic_service",
     }
@@ -194,7 +218,7 @@ def _local_content_analysis_result(content: str, keyword: str, *, reason: str) -
         "score": score,
         "wordCount": len(words),
         "keywordDensity": round(keyword_density, 2),
-        "uniqueness": 0,
+        "uniqueness": None,
         "recommendations": recommendations,
         "issues": issues,
         "analysisId": f"local-{uuid.uuid4()}",

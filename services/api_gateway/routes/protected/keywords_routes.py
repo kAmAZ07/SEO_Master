@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import Float, case, cast, func
 from sqlalchemy.orm import Session
 
 from config.database_config import get_db
@@ -43,6 +43,13 @@ class TrackKeywordRequest(BaseModel):
     cpc: Optional[float] = None
 
 
+# Позиция взвешивается показами (ТЗ §8.2), CTR это клики на показы; строки без позиции в вес не входят.
+_POSITION_WEIGHT = case((GSCData.position.isnot(None), GSCData.impressions), else_=0)
+_WEIGHTED_POSITION = func.sum(GSCData.position * GSCData.impressions) / func.nullif(func.sum(_POSITION_WEIGHT), 0)
+_WEIGHTED_CTR = cast(func.sum(GSCData.clicks), Float) / func.nullif(func.sum(GSCData.impressions), 0)
+IMPRESSIONS_SCOPE = "stored_gsc_detail_rows"
+
+
 def _lookup_keyword_metrics_from_gsc(db: Session, project_id: str, keyword: str) -> Dict[str, Any]:
     normalized = keyword.strip()
     if not normalized:
@@ -51,8 +58,8 @@ def _lookup_keyword_metrics_from_gsc(db: Session, project_id: str, keyword: str)
     row = (
         db.query(
             GSCData.query.label("keyword"),
-            func.sum(GSCData.impressions).label("volume"),
-            func.avg(GSCData.position).label("position"),
+            func.sum(GSCData.impressions).label("impressions"),
+            _WEIGHTED_POSITION.label("position"),
             func.sum(GSCData.clicks).label("clicks"),
         )
         .filter(GSCData.project_id == project_id, GSCData.query.ilike(normalized), GSCData.query.isnot(None))
@@ -63,7 +70,7 @@ def _lookup_keyword_metrics_from_gsc(db: Session, project_id: str, keyword: str)
     if row is None:
         return {}
     return {
-        "volume": int(row.volume or 0),
+        "impressions": int(row.impressions or 0),
         "position": round(float(row.position), 2) if row.position is not None else None,
         "clicks": int(row.clicks or 0),
     }
@@ -77,14 +84,14 @@ def _search_keywords_from_gsc(db: Session, project_id: str, keyword: str, *, lim
     rows = (
         db.query(
             GSCData.query.label("keyword"),
-            func.sum(GSCData.impressions).label("volume"),
-            func.avg(GSCData.position).label("position"),
+            func.sum(GSCData.impressions).label("impressions"),
+            _WEIGHTED_POSITION.label("position"),
             func.sum(GSCData.clicks).label("clicks"),
-            func.avg(GSCData.ctr).label("ctr"),
+            _WEIGHTED_CTR.label("ctr"),
         )
         .filter(GSCData.project_id == project_id, GSCData.query.ilike(f"%{normalized}%"), GSCData.query.isnot(None))
         .group_by(GSCData.query)
-        .order_by(func.sum(GSCData.impressions).desc())
+        .order_by(func.sum(GSCData.impressions).desc(), GSCData.query)
         .limit(limit)
         .all()
     )
@@ -92,7 +99,11 @@ def _search_keywords_from_gsc(db: Session, project_id: str, keyword: str, *, lim
         {
             "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{project_id}:{row.keyword}")),
             "keyword": row.keyword,
-            "volume": int(row.volume or 0),
+            # GSC не источник частотности: показы это не спрос, поэтому `volume` пуст (ТЗ §9.2).
+            "volume": None,
+            "volumeSource": None,
+            "impressions": int(row.impressions or 0),
+            "impressionsScope": IMPRESSIONS_SCOPE,
             "difficulty": None,
             "cpc": None,
             "position": round(float(row.position), 2) if row.position is not None else None,
@@ -143,7 +154,10 @@ async def add_tracked_keyword(
     record = {
         "id": str(uuid.uuid4()),
         "keyword": request.keyword,
-        "volume": request.volume if request.volume is not None else metrics.get("volume"),
+        # Объём только тот, что ввёл пользователь; показы GSC лежат в отдельном поле.
+        "volume": request.volume,
+        "volumeSource": "user_provided" if request.volume is not None else None,
+        "impressions": metrics.get("impressions"),
         "difficulty": request.difficulty,
         "cpc": request.cpc,
         "position": metrics.get("position"),

@@ -15,6 +15,14 @@ COPY services/event_envelope.py /app/services/event_envelope.py
 COPY services/event_outbox.py /app/services/event_outbox.py
 COPY services/event_relay.py /app/services/event_relay.py
 COPY services/event_inbox.py /app/services/event_inbox.py
+COPY services/event_settings.py /app/services/event_settings.py
+COPY services/event_breaker.py /app/services/event_breaker.py
+COPY services/event_redaction.py /app/services/event_redaction.py
+COPY services/event_metrics.py /app/services/event_metrics.py
+COPY services/event_guard.py /app/services/event_guard.py
+COPY services/event_failures.py /app/services/event_failures.py
+COPY services/event_health.py /app/services/event_health.py
+COPY services/event_alerts.py /app/services/event_alerts.py
 
 ENV PYTHONPATH=/app
 RUN groupadd --gid 10001 appuser && useradd --uid 10001 --gid appuser --no-create-home appuser

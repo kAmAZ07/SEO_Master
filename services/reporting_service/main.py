@@ -12,11 +12,14 @@ from services.reporting_service.exporters.csv_exporter import export_report_slic
 from services.reporting_service.metrics.roi_calculator import calculate_roi_metrics
 from services.reporting_service.metrics.calculator import calculate_trust_sentiment
 from services.reporting_service.events.ff_score_recalculated_handler import maybe_start_ffscore_consumer
+from services.event_alerts import start_alerts
+from services.event_health import events_router
 from services.reporting_service.connectors.gsc_connector import fetch_gsc_summary
 from services.reporting_service.report_builders import build_report
 from services.reporting_service.schemas.report import MetricsCalculationRequest, ReportGenerationRequest, ReportSlice
 
 app = FastAPI(title="Reporting Service", version="0.1.0")
+app.include_router(events_router())
 
 
 def _lookup_nested(payload: dict[str, Any], *paths: tuple[str, ...]) -> Any:
@@ -131,6 +134,7 @@ def _gsc_daily_clicks(summary: dict | None) -> float | None:
 async def _startup() -> None:
     await init_db()
     asyncio.create_task(maybe_start_ffscore_consumer())
+    app.state.event_alerts = start_alerts()
 
 
 @app.get("/health")

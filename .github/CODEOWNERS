@@ -14,6 +14,15 @@
 /services/event_outbox.py @sshpv
 /services/event_relay.py @sshpv
 /services/event_inbox.py @sshpv
+/services/event_settings.py @sshpv
+/services/event_breaker.py @sshpv
+/services/event_redaction.py @sshpv
+/services/event_metrics.py @sshpv
+/services/event_guard.py @sshpv
+/services/event_failures.py @sshpv
+/services/event_health.py @sshpv
+/services/event_alerts.py @sshpv
+/services/event_replay.py @sshpv
 /shared/netpolicy.py @sshpv
 /shared/projects/ @sshpv
 /database/ @sshpv
@@ -45,6 +54,11 @@
 /tests/unit/test_event_envelope.py @sshpv
 /tests/unit/test_event_relay.py @sshpv
 /tests/unit/test_event_inbox.py @sshpv
+/tests/unit/test_event_breaker.py @sshpv
+/tests/unit/test_event_redaction.py @sshpv
+/tests/unit/test_event_resilience.py @sshpv
+/tests/unit/test_event_replay.py @sshpv
+/tests/unit/test_event_health_alerts.py @sshpv
 /tests/unit/test_semantic_event_outbox_producer.py @sshpv
 /tests/unit/test_audit_event_outbox_producer.py @sshpv
 /tests/unit/test_management_event_outbox_producer.py @sshpv

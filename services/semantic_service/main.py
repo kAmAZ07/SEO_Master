@@ -23,6 +23,8 @@ from services.semantic_service.events.ff_score_recalculated import FFScoreOutcom
 from services.event_relay import async_db_runner, start_relay, stop_relay
 from services.semantic_service.events.crawl_completed_handler import maybe_start_crawl_completed_consumer
 from services.semantic_service.events.task_created_handler import maybe_start_task_created_consumer
+from services.event_alerts import start_alerts
+from services.event_health import events_router
 from services.semantic_service.analysis.pipeline import create_semantic_analysis
 from services.semantic_service.proposals.facts import ProposalRequest
 from services.semantic_service.proposals.generator import generate_proposals
@@ -34,6 +36,7 @@ from services.semantic_service.proposals.validators import ProposalRejected
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Semantic Service", version="0.2.0")
+app.include_router(events_router())
 
 _runtime: LlmRuntime | None = None
 
@@ -43,11 +46,15 @@ async def _startup() -> None:
     await init_db()
     asyncio.create_task(maybe_start_crawl_completed_consumer())
     asyncio.create_task(maybe_start_task_created_consumer())
+    app.state.event_alerts = start_alerts()
     app.state.outbox_relay, app.state.outbox_stop = start_relay(async_db_runner(get_session), settings.rabbitmq_url)
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
+    alerts = getattr(app.state, "event_alerts", None)
+    if alerts is not None:
+        alerts.cancel()
     await stop_relay(getattr(app.state, "outbox_relay", None), getattr(app.state, "outbox_stop", None))
     if _runtime is not None:
         await _runtime.aclose()

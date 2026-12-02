@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from dataclasses import replace
 from typing import Any, Awaitable, Callable, Iterable
 
 import aio_pika
@@ -20,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from services import event_resilience as resilience
 from services.event_envelope import EnvelopeError, read_envelope
+from services.event_failures import FailureContext
 from services.event_resilience import ResilientConsumerConfig
 
 _CLAIM_SQL = text("""
@@ -60,31 +63,25 @@ def _is_valid(event: dict[str, Any], event_name: str | None) -> bool:
 
 async def _precheck(msg: aio_pika.abc.AbstractIncomingMessage, config: ResilientConsumerConfig,
                     expected: Iterable[str | None] | None, record_invalid: Callable[..., Awaitable[None]],
-                    ) -> tuple[dict[str, Any], str, str | None, dict[str, Any]] | None:
+                    ) -> tuple[dict[str, Any], FailureContext] | None:
     """Общая подготовка: декодирование, фильтр по типу, проверка конверта, breaker. `None` — сообщение закрыто."""
     event, event_id, event_name, metadata = resilience._message_context(msg, config)
+    ctx = FailureContext(event_id, event_name, event or {}, "", metadata)
     if event is not None and expected is not None and event_name not in set(expected):
         await msg.ack()
         return None
     if event is None or not _is_valid(event, event_name):
         metadata.setdefault("decode_error", "envelope_invalid")
-        await record_invalid(msg, config, event_id, event_name, metadata)
+        await record_invalid(msg, config, ctx)
         return None
-    if await resilience._is_circuit_open(config):
-        await resilience._buffer_event(config, event_id, event_name, event, "circuit_open", metadata)
-        await msg.reject(requeue=False)
+    if not await resilience._admit(msg, config, ctx):
         return None
-    return event, event_id, event_name, metadata
+    return event, ctx
 
 
-async def _failed(msg: aio_pika.abc.AbstractIncomingMessage, config: ResilientConsumerConfig, attempt: int | None,
-                  context: tuple[str, str | None, dict[str, Any], str, dict[str, Any]]) -> None:
-    event_id, event_name, event, error, metadata = context
-    await resilience._record_circuit_failure(config)
-    await resilience._buffer_event(config, event_id, event_name, event, error, metadata)
-    if attempt and await resilience._publish_retry(msg, config, attempt, event_id, event_name, event, error, metadata):
-        return
-    await msg.reject(requeue=False)
+async def _failed(msg: aio_pika.abc.AbstractIncomingMessage, config: ResilientConsumerConfig,
+                  attempt: int, ctx: FailureContext) -> None:
+    await resilience._fail(msg, config, attempt, ctx)
 
 
 async def process_inbox_message(
@@ -97,25 +94,26 @@ async def process_inbox_message(
 ) -> None:
     """Асинхронный потребитель: `handler(session, event)` работает в транзакции inbox."""
 
-    async def record_invalid(m: Any, c: ResilientConsumerConfig, eid: str, name: str | None, meta: dict[str, Any]) -> None:
-        await resilience._record_invalid_message(m, c, session_factory, eid, name, meta)
+    async def record_invalid(m: Any, c: ResilientConsumerConfig, ctx: FailureContext) -> None:
+        await resilience._record_invalid_message(m, c, session_factory, ctx)
 
     ready = await _precheck(msg, config, expected_event_names, record_invalid)
     if ready is None:
         return
-    event, event_id, event_name, metadata = ready
+    event, ctx = ready
+    started = time.monotonic()
     try:
         async with session_factory() as session:
-            claimed = await session.run_sync(claim_inbox, config, event_id, event_name, event, metadata)
+            claimed = await session.run_sync(claim_inbox, config, ctx.event_id, ctx.event_name, event, ctx.metadata)
             if claimed:
                 await handler(session, event)
             await session.commit()
     except Exception as exc:  # noqa: BLE001 - любая ошибка откатывает транзакцию и уходит в retry
-        attempt = await resilience._record_failure_safely(config, session_factory, event_id, event_name, event, str(exc), metadata)
-        await _failed(msg, config, attempt, (event_id, event_name, event, str(exc), metadata))
+        failed = replace(ctx, error=str(exc))
+        attempt = await resilience._record_failure_safely(config, session_factory, failed, msg.headers)
+        await _failed(msg, config, attempt, failed)
         return
-    await resilience._reset_circuit(config)
-    await msg.ack()
+    await resilience._succeeded(msg, config, ctx, started, duplicate=not claimed)
 
 
 def _run_sync_transaction(session_factory: Callable[[], Session], handler: SyncHandler, config: ResilientConsumerConfig,
@@ -143,18 +141,20 @@ async def process_inbox_message_sync(
 ) -> None:
     """Потребитель на синхронной `Session`: транзакция выполняется в потоке, цикл событий не блокируется."""
 
-    async def record_invalid(m: Any, c: ResilientConsumerConfig, eid: str, name: str | None, meta: dict[str, Any]) -> None:
-        await resilience._record_invalid_message_sync(m, c, session_factory, eid, name, meta)
+    async def record_invalid(m: Any, c: ResilientConsumerConfig, ctx: FailureContext) -> None:
+        await resilience._record_invalid_message_sync(m, c, session_factory, ctx)
 
     ready = await _precheck(msg, config, expected_event_names, record_invalid)
     if ready is None:
         return
-    event, event_id, event_name, metadata = ready
+    event, ctx = ready
+    started = time.monotonic()
+    identity = (ctx.event_id, ctx.event_name, ctx.metadata)
     try:
-        await asyncio.to_thread(_run_sync_transaction, session_factory, handler, config, event, (event_id, event_name, metadata))
+        claimed = await asyncio.to_thread(_run_sync_transaction, session_factory, handler, config, event, identity)
     except Exception as exc:  # noqa: BLE001
-        attempt = await resilience._record_failure_sync_safely(config, session_factory, event_id, event_name, event, str(exc), metadata)
-        await _failed(msg, config, attempt, (event_id, event_name, event, str(exc), metadata))
+        failed = replace(ctx, error=str(exc))
+        attempt = await resilience._record_failure_sync_safely(config, session_factory, failed, msg.headers)
+        await _failed(msg, config, attempt, failed)
         return
-    await resilience._reset_circuit(config)
-    await msg.ack()
+    await resilience._succeeded(msg, config, ctx, started, duplicate=not claimed)

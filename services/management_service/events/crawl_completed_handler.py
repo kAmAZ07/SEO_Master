@@ -3,8 +3,8 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
-from services.management_service.db.models import Task, Project
 from config.logging_config import get_logger
+from services.management_service.db.models import Project, Task
 
 logger = get_logger(__name__)
 

@@ -1,15 +1,9 @@
-import asyncio
-
-import aio_pika
 
 from config.logging_config import get_logger
 from services.audit_service.config import settings
 from services.audit_service.db.session import get_session
-from services.event_resilience import (
-    ResilientConsumerConfig,
-    declare_resilient_queue,
-    process_resilient_message,
-)
+from services.event_health import consume_forever
+from services.event_resilience import ResilientConsumerConfig, process_resilient_message
 
 logger = get_logger(__name__)
 
@@ -87,28 +81,20 @@ async def maybe_start_task_created_consumer() -> None:
     if not settings.rabbitmq_url:
         return
 
-    try:
-        conn = await aio_pika.connect_robust(settings.rabbitmq_url)
-    except Exception:
-        return
+    config = ResilientConsumerConfig(
+        consumer_name="audit.task_created",
+        queue_name="audit.task_created",
+        routing_key="management.task.created",
+        redis_url=settings.redis_url,
+    )
 
-    async with conn:
-        ch = await conn.channel()
-        config = ResilientConsumerConfig(
-            consumer_name="audit.task_created",
-            queue_name="audit.task_created",
-            routing_key="management.task.created",
-            redis_url=settings.redis_url,
+    async def process(msg) -> None:
+        await process_resilient_message(
+            msg,
+            config=config,
+            session_factory=get_session,
+            handler=_handle_event,
+            expected_event_names=("TaskCreated", None),
         )
-        q = await declare_resilient_queue(ch, config)
 
-        async with q.iterator() as it:
-            async for msg in it:
-                await process_resilient_message(
-                    msg,
-                    config=config,
-                    session_factory=get_session,
-                    handler=_handle_event,
-                    expected_event_names=("TaskCreated", None),
-                )
-                await asyncio.sleep(0)
+    await consume_forever(config, settings.rabbitmq_url, process)

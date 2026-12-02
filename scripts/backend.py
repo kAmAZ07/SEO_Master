@@ -51,6 +51,7 @@ PROFILES = (
         "tests/unit/test_api_gateway_auth.py",
         "tests/unit/test_api_gateway_error_headers.py",
         "tests/unit/test_api_gateway_protected_routes_layout.py",
+        "tests/unit/test_outbound_links.py",
         "tests/unit/test_api_score_transparency.py",
         "tests/unit/test_domain_verification.py",
         "tests/unit/test_domain_verification_network.py",
@@ -101,6 +102,8 @@ PROFILES = (
     Profile("reporting", "services/reporting_service/requirements.txt", (
         "tests/unit/test_csv_exporter.py",
         "tests/unit/test_metrics_calculator.py",
+        "tests/unit/test_source_health.py",
+        "tests/unit/test_source_connectors.py",
         "tests/unit/test_reporting_score_metrics.py",
         "tests/unit/test_google_auth.py",
     )),

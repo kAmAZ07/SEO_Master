@@ -41,6 +41,23 @@ interface Notice {
   text: string
 }
 
+const SOURCE_PLATFORMS: string[] = ['gsc', 'ga4', 'yandex']
+
+// Сохранённый ключ не означает доступ: подпись берётся из состояния последней синхронизации (ТЗ §8.1).
+const SOURCE_STATE_LABELS: Record<string, { label: string; tone: 'ok' | 'wait' | 'bad' }> = {
+  not_verified: { label: 'Ключ сохранён, доступ не проверен', tone: 'wait' },
+  not_configured: { label: 'Не подключён', tone: 'wait' },
+  consent_required: { label: 'Нужно согласие', tone: 'bad' },
+  syncing: { label: 'Синхронизация', tone: 'wait' },
+  healthy: { label: 'Данные получены', tone: 'ok' },
+  no_data: { label: 'Нет данных за период', tone: 'wait' },
+  stale: { label: 'Данные устарели', tone: 'bad' },
+  quota_exceeded: { label: 'Превышена квота', tone: 'bad' },
+  forbidden: { label: 'Нет доступа', tone: 'bad' },
+  revoked: { label: 'Доступ отозван', tone: 'bad' },
+  error: { label: 'Ошибка источника', tone: 'bad' },
+}
+
 const SUPPORTED_PLATFORMS: SupportedIntegrationPlatform[] = ['tilda', 'wordpress', 'gsc', 'ga4', 'yandex']
 
 const platformMeta: Record<SupportedIntegrationPlatform, { label: string; description: string; accent: string; icon: typeof Layers3 }> = {
@@ -183,7 +200,7 @@ const ProjectIntegrationsTab = ({ projectId, projectUrl }: ProjectIntegrationsTa
   }, [projectUrl])
 
   const connectedCount = useMemo(
-    () => SUPPORTED_PLATFORMS.filter((platform) => integrations[platform]?.connected).length,
+    () => SUPPORTED_PLATFORMS.filter((platform) => (SOURCE_PLATFORMS.includes(platform) ? integrations[platform]?.status === 'healthy' : integrations[platform]?.connected)).length,
     [integrations],
   )
 
@@ -371,6 +388,10 @@ const ProjectIntegrationsTab = ({ projectId, projectUrl }: ProjectIntegrationsTa
     if (activeIntegration.projectIdentifier) rows.push({ label: 'Идентификатор', value: activeIntegration.projectIdentifier })
     if (activeIntegration.accountIdentifier) rows.push({ label: 'Аккаунт', value: activeIntegration.accountIdentifier })
     if (activeIntegration.authMode) rows.push({ label: 'Режим авторизации', value: activeIntegration.authMode })
+    if (activeIntegration.health) {
+      const stateLabel = SOURCE_STATE_LABELS[activeIntegration.health.state]?.label ?? activeIntegration.health.state
+      rows.push({ label: 'Состояние источника', value: activeIntegration.health.reason ? `${stateLabel} (${activeIntegration.health.reason})` : stateLabel })
+    }
     if (activeIntegration.hmacKeyId) rows.push({ label: 'HMAC key_id', value: activeIntegration.hmacKeyId })
     if (activeIntegration.hmacSecretFingerprint) rows.push({ label: 'Fingerprint', value: activeIntegration.hmacSecretFingerprint })
     if (activeIntegration.hmacSecretExpiresAt) rows.push({ label: 'Истекает', value: formatDate(activeIntegration.hmacSecretExpiresAt) })
@@ -379,7 +400,7 @@ const ProjectIntegrationsTab = ({ projectId, projectUrl }: ProjectIntegrationsTa
     if (typeof activeIntegration.pageMappingsCount === 'number') {
       rows.push({ label: 'Сопоставлено страниц', value: String(activeIntegration.pageMappingsCount) })
     }
-    rows.push({ label: activePlatform === 'tilda' ? 'Ключи сохранены' : 'Подключено', value: formatDate(activeIntegration.connectedAt) })
+    rows.push({ label: activePlatform === 'tilda' || SOURCE_PLATFORMS.includes(activePlatform) ? 'Ключи сохранены' : 'Подключено', value: formatDate(activeIntegration.connectedAt) })
 
     return (
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-5">
@@ -611,7 +632,7 @@ const ProjectIntegrationsTab = ({ projectId, projectUrl }: ProjectIntegrationsTa
             </div>
             <div className="grid min-w-[220px] grid-cols-2 gap-3 rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur">
               <div>
-                <p className="text-xs uppercase tracking-[0.22em] text-slate-300">Подключено</p>
+                <p className="text-xs uppercase tracking-[0.22em] text-slate-300">Работает</p>
                 <p className="mt-2 text-3xl font-bold">{connectedCount}/{SUPPORTED_PLATFORMS.length}</p>
               </div>
               <div>
@@ -628,7 +649,8 @@ const ProjectIntegrationsTab = ({ projectId, projectUrl }: ProjectIntegrationsTa
           const meta = platformMeta[platform]
           const Icon = meta.icon
           const integration = integrations[platform]
-          const isConnected = integration?.status === 'connected'
+          const sourceState = SOURCE_PLATFORMS.includes(platform) && integration?.connected ? SOURCE_STATE_LABELS[integration.status] : undefined
+          const isConnected = sourceState ? integration?.status === 'healthy' : integration?.status === 'connected'
           return (
             <button
               key={platform}
@@ -647,8 +669,8 @@ const ProjectIntegrationsTab = ({ projectId, projectUrl }: ProjectIntegrationsTa
                 <div className="flex-1">
                   <div className="flex items-center justify-between gap-3">
                     <h3 className="text-lg font-semibold text-gray-900">{meta.label}</h3>
-                    <span className={cn('rounded-full px-3 py-1 text-xs font-semibold', isConnected ? 'bg-emerald-100 text-emerald-700' : integration?.connected ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600')}>
-                      {platform === 'tilda' && integration?.connected ? 'Ключи сохранены' : isConnected ? 'Подключено' : integration?.connected ? 'Настройка' : 'Не настроено'}
+                    <span className={cn('rounded-full px-3 py-1 text-xs font-semibold', isConnected ? 'bg-emerald-100 text-emerald-700' : integration?.connected ? (sourceState?.tone === 'bad' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700') : 'bg-gray-100 text-gray-600')}>
+                      {sourceState ? sourceState.label : platform === 'tilda' && integration?.connected ? 'Ключи сохранены' : isConnected ? 'Подключено' : integration?.connected ? 'Настройка' : 'Не настроено'}
                     </span>
                   </div>
                   <p className="mt-2 text-sm leading-6 text-gray-600">{meta.description}</p>

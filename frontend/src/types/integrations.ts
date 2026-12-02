@@ -27,6 +27,7 @@ export interface ProjectIntegrationStatus {
   hmacSecretExpiresAt?: string | null
   hmacSecretGraceUntil?: string | null
   hmacRotation?: Record<string, unknown> | null
+  health?: { state: string; reason?: string | null; providerCode?: string | null; checkedAt?: string | null } | null
 }
 
 export interface ProjectIntegrationsResponse {

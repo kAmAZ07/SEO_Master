@@ -253,7 +253,10 @@ def _source_status(result: dict[str, Any]) -> dict[str, Any]:
         "source": result.get("source"),
         "available": result.get("available", False),
         "status": result.get("status", "degraded"),
+        "state": result.get("state"),
         "reason": result.get("reason"),
+        "provider_code": result.get("provider_code"),
+        "provenance": result.get("provenance"),
         "rows_count": len(result.get("records", []) or []),
         **({"detail_coverage": result["detail_coverage"]} if "detail_coverage" in result else {}),
     }
@@ -277,9 +280,9 @@ def _snapshot(
         "traffic": {
             "gsc_clicks": aggregates["gsc"].get("clicks"),
             "gsc_impressions": aggregates["gsc"].get("impressions"),
-            "ga4_sessions": aggregates["ga4"].get("sessions", 0),
-            "ga4_users": aggregates["ga4"].get("users", 0),
-            "yandex_shows": aggregates["yandex"].get("shows", 0),
+            "ga4_sessions": aggregates["ga4"].get("sessions"),
+            "ga4_users": aggregates["ga4"].get("users"),
+            "yandex_shows": aggregates["yandex"].get("shows"),
         },
         "ff_score": aggregates["ff_score"],
         "changelog": changelog["summary"],

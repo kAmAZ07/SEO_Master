@@ -14,7 +14,7 @@ import ProjectAuditReport from './pages/ProjectAuditReport';
 import Audit from './pages/Audit';
 import KeywordResearch from './pages/KeywordResearch';
 import ContentOptimization from './pages/ContentOptimization';
-import Backlinks from './pages/Backlinks';
+import OutboundLinks from './pages/OutboundLinks';
 import HITL from './pages/HITL';
 import Settings from './pages/Settings';
 import NotFound from './pages/NotFound';
@@ -111,8 +111,12 @@ const router = createBrowserRouter([
         element: <ContentOptimization />
       },
       {
+        path: 'outbound-links',
+        element: <OutboundLinks />
+      },
+      {
         path: 'backlinks',
-        element: <Backlinks />
+        element: <Navigate to="/dashboard/outbound-links" replace />
       },
       {
         path: 'hitl',

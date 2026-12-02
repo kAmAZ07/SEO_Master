@@ -10,7 +10,7 @@ export const ROUTES = {
   AUDIT: '/audit',
   KEYWORDS: '/keywords',
   CONTENT: '/content',
-  BACKLINKS: '/backlinks',
+  OUTBOUND_LINKS: '/outbound-links',
   SETTINGS: '/settings',
 };
 

@@ -39,7 +39,7 @@ EXPECTED_OPERATIONS = [
     ("POST", "/api/auth/logout"),
     ("POST", "/api/auth/refresh"),
     ("POST", "/api/auth/register"),
-    ("POST", "/api/backlinks/analyze"),
+    ("POST", "/api/outbound-links/analyze"),
     ("POST", "/api/content/analyze"),
     ("POST", "/api/hitl/approve/{task_id}"),
     ("POST", "/api/hitl/reject/{task_id}"),

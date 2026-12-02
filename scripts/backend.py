@@ -66,9 +66,12 @@ PROFILES = (
         "tests/unit/test_public_audit_rate_limit.py",
     )),
     Profile("audit", "services/audit_service/requirements.txt", (
+        "tests/unit/test_audit_crawl_frontier.py",
+        "tests/unit/test_audit_job_recovery.py",
         "tests/unit/test_audit_page_evidence.py",
         "tests/unit/test_audit_task_created_handler.py",
         "tests/unit/test_audit_top_findings.py",
+        "tests/unit/test_audit_url_normalizer.py",
         "tests/unit/test_cwv_analyzer.py",
         "tests/unit/test_meta_checker.py",
         "tests/unit/test_public_audit_claim_token.py",

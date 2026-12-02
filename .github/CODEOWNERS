@@ -29,8 +29,11 @@
 /tests/unit/test_api_gateway_error_headers.py @sshpv
 /tests/unit/test_api_gateway_protected_routes_layout.py @sshpv
 /tests/unit/test_api_score_transparency.py @sshpv
+/tests/unit/test_audit_crawl_frontier.py @sshpv
+/tests/unit/test_audit_job_recovery.py @sshpv
 /tests/unit/test_audit_task_created_handler.py @sshpv
 /tests/unit/test_audit_top_findings.py @sshpv
+/tests/unit/test_audit_url_normalizer.py @sshpv
 /tests/unit/test_csv_exporter.py @sshpv
 /tests/unit/test_cwv_analyzer.py @sshpv
 /tests/unit/test_eeat_analyzer.py @sshpv

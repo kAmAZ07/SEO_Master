@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     default_timeout_s: float = Field(default=10.0)
     max_internal_link_checks: int = Field(default=50)
     domain_verification_fresh_days: int = Field(default=30, ge=1, le=365)
+    # ТЗ §7.2: общий дедлайн полного обхода. Мягкая граница (бюджет запросов) наступает раньше жёсткой.
+    full_audit_deadline_s: float = Field(default=1800.0, ge=60.0, le=7200.0)
 
 
 settings = Settings()

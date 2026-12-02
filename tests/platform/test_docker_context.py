@@ -117,6 +117,12 @@ class DockerContextTests(unittest.TestCase):
             "services/event_outbox.py",
             "services/event_relay.py",
             "services/event_inbox.py",
+            "services/event_settings.py",
+            "services/event_breaker.py",
+            "services/event_redaction.py",
+            "services/event_metrics.py",
+            "services/event_guard.py",
+            "services/event_failures.py",
         }
         application_sources: set[str] = set()
         for instruction in copy_instructions:

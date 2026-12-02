@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from services import event_inbox, event_resilience
+from services import event_guard, event_inbox, event_resilience
+from services.event_breaker import Decision
 from services.event_envelope import EnvelopeDraft, build_envelope
 from services.event_resilience import ResilientConsumerConfig
 
@@ -46,8 +47,11 @@ def tracking(monkeypatch):
     async def record(name, *_a, **_k):
         log.append(name)
 
-    async def not_open(_config):
-        return False
+    async def admitted(_config):
+        return Decision(True, "closed", 0.0)
+
+    async def outcome(_config, ok):
+        log.append("circuit_ok" if ok else "circuit_failure")
 
     async def failure(*_a, **_k):
         log.append("record_failure")
@@ -57,13 +61,17 @@ def tracking(monkeypatch):
         log.append("retry")
         return True
 
-    monkeypatch.setattr(event_resilience, "_is_circuit_open", not_open)
-    monkeypatch.setattr(event_resilience, "_reset_circuit", lambda *_a: record("reset_circuit"))
-    monkeypatch.setattr(event_resilience, "_record_circuit_failure", lambda *_a: record("circuit_failure"))
+    async def delayed(*_a, **_k):
+        log.append("defer")
+        return True
+
+    monkeypatch.setattr(event_guard, "circuit_decision", admitted)
+    monkeypatch.setattr(event_guard, "record_outcome", outcome)
     monkeypatch.setattr(event_resilience, "_buffer_event", lambda *_a, **_k: record("buffer"))
     monkeypatch.setattr(event_resilience, "_record_failure_safely", failure)
     monkeypatch.setattr(event_resilience, "_record_failure_sync_safely", failure)
     monkeypatch.setattr(event_resilience, "_publish_retry", retry)
+    monkeypatch.setattr(event_resilience, "_publish_delayed", delayed)
     monkeypatch.setattr(event_resilience, "_record_invalid_message", lambda m, *_a: _invalid(m, log))
     monkeypatch.setattr(event_resilience, "_record_invalid_message_sync", lambda m, *_a: _invalid(m, log))
     return log
@@ -146,7 +154,7 @@ def test_first_delivery_runs_handler_commits_then_acks(monkeypatch, tracking):
 
     run_async(msg, handler, journal)
     assert journal == ["handler:a1", "commit"]
-    assert msg.actions == ["ack"] and "reset_circuit" in tracking
+    assert msg.actions == ["ack"] and "circuit_ok" in tracking
 
 
 def test_duplicate_delivery_skips_handler_but_still_acks(monkeypatch, tracking):
@@ -216,11 +224,11 @@ def test_invalid_message_is_recorded_and_rejected(monkeypatch, tracking, body):
     assert "invalid" in tracking and msg.actions == ["reject:False"] and calls == []
 
 
-def test_open_circuit_buffers_and_rejects_without_processing(monkeypatch, tracking):
+def test_open_circuit_defers_without_processing_and_without_spending_an_attempt(monkeypatch, tracking):
     async def opened(_config):
-        return True
+        return Decision(False, "open", 25.0)
 
-    monkeypatch.setattr(event_resilience, "_is_circuit_open", opened)
+    monkeypatch.setattr(event_guard, "circuit_decision", opened)
     calls = patch_claim(monkeypatch, [])
     msg = Message(crawl_envelope())
 
@@ -228,7 +236,8 @@ def test_open_circuit_buffers_and_rejects_without_processing(monkeypatch, tracki
         raise AssertionError("breaker открыт")
 
     run_async(msg, handler, [])
-    assert msg.actions == ["reject:False"] and "buffer" in tracking and calls == []
+    assert tracking == ["defer"] and calls == []
+    assert "record_failure" not in tracking and "circuit_failure" not in tracking
 
 
 def test_legacy_message_is_still_processed(monkeypatch, tracking):

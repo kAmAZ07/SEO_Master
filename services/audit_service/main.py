@@ -32,6 +32,8 @@ from services.audit_service.crawler.technical_audit import (
 from services.audit_service.events.crawl_completed import CrawlOutcome, enqueue_crawl_completed
 from services.event_relay import async_db_runner, start_relay, stop_relay
 from services.audit_service.events.task_created_handler import maybe_start_task_created_consumer
+from services.event_alerts import start_alerts
+from services.event_health import events_router
 from services.audit_service.public_policy import (
     FINAL_STATUSES,
     PUBLIC_JOB_DEADLINE_S,
@@ -57,6 +59,7 @@ from shared.projects.scope import ScopeError, parse_scope
 logger = get_logger(__name__)
 
 app = FastAPI(title="Audit Service", version="0.1.0")
+app.include_router(events_router())
 AuditModel = type[PublicAuditResult] | type[CrawlResult]
 AuditRunner = Callable[..., Awaitable[dict]]
 
@@ -92,6 +95,7 @@ async def _startup() -> None:
     app.state.stop_audit_dispatch = stop_dispatch
     app.state.audit_dispatcher = asyncio.create_task(_dispatch_saved_audits(stop_dispatch))
     app.state.task_created_consumer = asyncio.create_task(maybe_start_task_created_consumer())
+    app.state.event_alerts = start_alerts()
     app.state.outbox_relay, app.state.outbox_stop = start_relay(async_db_runner(get_session), settings.rabbitmq_url)
 
 
@@ -99,7 +103,8 @@ async def _startup() -> None:
 async def _shutdown() -> None:
     app.state.stop_audit_dispatch.set()
     app.state.task_created_consumer.cancel()
-    await asyncio.gather(app.state.audit_dispatcher, app.state.task_created_consumer, return_exceptions=True)
+    app.state.event_alerts.cancel()
+    await asyncio.gather(app.state.audit_dispatcher, app.state.task_created_consumer, app.state.event_alerts, return_exceptions=True)
     tasks = list(_JOBS.values())
     for task in tasks:
         task.cancel()

@@ -30,6 +30,12 @@ COPY services/event_envelope.py ./services/event_envelope.py
 COPY services/event_outbox.py ./services/event_outbox.py
 COPY services/event_relay.py ./services/event_relay.py
 COPY services/event_inbox.py ./services/event_inbox.py
+COPY services/event_settings.py ./services/event_settings.py
+COPY services/event_breaker.py ./services/event_breaker.py
+COPY services/event_redaction.py ./services/event_redaction.py
+COPY services/event_metrics.py ./services/event_metrics.py
+COPY services/event_guard.py ./services/event_guard.py
+COPY services/event_failures.py ./services/event_failures.py
 
 RUN groupadd --gid 10001 appuser && useradd --uid 10001 --gid appuser --no-create-home appuser && \
     mkdir -p /app/logs /app/reports && chown appuser:appuser /app/logs /app/reports

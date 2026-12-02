@@ -1,14 +1,14 @@
-import asyncio
 from datetime import datetime, timezone
-import aio_pika
+
 from sqlalchemy import select
 
-from services.reporting_service.config import settings
-from services.reporting_service.db.session import get_session
-from services.reporting_service.db.models import MetricsHistoryRow
-from services.reporting_service.events.score_metrics import score_metrics
+from services.event_health import consume_forever
 from services.event_inbox import process_inbox_message
-from services.event_resilience import ResilientConsumerConfig, declare_resilient_queue
+from services.event_resilience import ResilientConsumerConfig
+from services.reporting_service.config import settings
+from services.reporting_service.db.models import MetricsHistoryRow
+from services.reporting_service.db.session import get_session
+from services.reporting_service.events.score_metrics import score_metrics
 
 
 def _occurred_at(event: dict) -> datetime:
@@ -51,28 +51,20 @@ async def maybe_start_ffscore_consumer() -> None:
     if not settings.rabbitmq_url:
         return
 
-    try:
-        conn = await aio_pika.connect_robust(settings.rabbitmq_url)
-    except Exception:
-        return
+    config = ResilientConsumerConfig(
+        consumer_name="reporting.ffscore_recalculated",
+        queue_name="reporting.ffscore_recalculated",
+        routing_key="semantic.ffscore.recalculated",
+        redis_url=settings.redis_url,
+    )
 
-    async with conn:
-        ch = await conn.channel()
-        config = ResilientConsumerConfig(
-            consumer_name="reporting.ffscore_recalculated",
-            queue_name="reporting.ffscore_recalculated",
-            routing_key="semantic.ffscore.recalculated",
-            redis_url=settings.redis_url,
+    async def process(msg) -> None:
+        await process_inbox_message(
+            msg,
+            config=config,
+            session_factory=get_session,
+            handler=_handle_event,
+            expected_event_names=("FFScoreRecalculated",),
         )
-        q = await declare_resilient_queue(ch, config)
 
-        async with q.iterator() as it:
-            async for msg in it:
-                await process_inbox_message(
-                    msg,
-                    config=config,
-                    session_factory=get_session,
-                    handler=_handle_event,
-                    expected_event_names=("FFScoreRecalculated",),
-                )
-                await asyncio.sleep(0)
+    await consume_forever(config, settings.rabbitmq_url, process)

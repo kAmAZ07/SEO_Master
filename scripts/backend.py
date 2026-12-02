@@ -91,6 +91,11 @@ PROFILES = (
         "tests/unit/test_event_envelope.py",
         "tests/unit/test_event_relay.py",
         "tests/unit/test_event_inbox.py",
+        "tests/unit/test_event_breaker.py",
+        "tests/unit/test_event_redaction.py",
+        "tests/unit/test_event_resilience.py",
+        "tests/unit/test_event_replay.py",
+        "tests/unit/test_event_health_alerts.py",
         "tests/unit/test_semantic_event_outbox_producer.py",
     )),
     Profile("reporting", "services/reporting_service/requirements.txt", (

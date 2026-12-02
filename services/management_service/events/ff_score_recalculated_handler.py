@@ -3,9 +3,9 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
-from services.management_service.db.models import Task, Project
-from services.management_service.score_contract import parse_score_event
 from config.logging_config import get_logger
+from services.management_service.db.models import Project, Task
+from services.management_service.score_contract import parse_score_event
 
 logger = get_logger(__name__)
 

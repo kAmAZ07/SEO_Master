@@ -38,6 +38,7 @@ class BackendToolingTests(unittest.TestCase):
             "tests/unit/test_prioritizer.py",
             "tests/unit/test_management_model_imports.py",
             "tests/unit/test_management_scores.py",
+            "tests/unit/test_management_content_text.py",
             "tests/unit/test_management_proposals.py",
             "tests/unit/test_management_approvals.py",
             "tests/unit/test_management_recovery.py",

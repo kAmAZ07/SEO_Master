@@ -64,6 +64,11 @@
 /tests/unit/test_management_event_outbox_producer.py @sshpv
 /tests/unit/test_meta_checker.py @sshpv
 /tests/unit/test_metrics_calculator.py @sshpv
+/tests/unit/test_semantic_analysis.py @sshpv
+/tests/unit/test_semantic_analysis_api.py @sshpv
+/tests/unit/test_keywords_and_content_routes.py @sshpv
+/tests/unit/test_management_content_text.py @sshpv
+/tests/unit/test_audit_page_corpus.py @sshpv
 /tests/unit/test_source_health.py @sshpv
 /tests/unit/test_source_connectors.py @sshpv
 /tests/unit/test_outbound_links.py @sshpv

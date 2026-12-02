@@ -15,7 +15,14 @@ interface KeywordResult {
   cpc?: number
   position?: number
   change?: number
+  impressions?: number | null
+  clicks?: number | null
+  ctr?: number | null
+  volumeSource?: string | null
 }
+
+const volumeCell = (item: KeywordResult) =>
+  item.volume == null ? '—' : `${item.volume.toLocaleString('ru-RU')}${item.volumeSource === 'legacy_unverified' ? ' (источник не подтверждён)' : ''}`
 
 const KeywordResearch = () => {
   const [searchParams] = useSearchParams()
@@ -150,9 +157,9 @@ const KeywordResearch = () => {
                 <div>
                   <p className="font-medium text-gray-900">{item.keyword}</p>
                   <div className="mt-2 flex flex-wrap gap-4 text-sm text-gray-600">
-                    <span>Объём: {item.volume?.toLocaleString('ru-RU') ?? '—'}</span>
-                    <span>Сложность: {item.difficulty ?? '—'}</span>
-                    <span>CPC: {item.cpc ? `$${item.cpc}` : '—'}</span>
+                    <span>Показы GSC: {item.impressions?.toLocaleString('ru-RU') ?? '—'}</span>
+                    <span>Клики: {item.clicks?.toLocaleString('ru-RU') ?? '—'}</span>
+                    <span>Позиция (взвешена показами): {item.position ?? '—'}</span>
                   </div>
                 </div>
                 <Button type="button" onClick={() => void handleTrackKeyword(item)}>
@@ -181,7 +188,8 @@ const KeywordResearch = () => {
                 <tr className="border-b border-gray-200 text-left text-sm text-gray-500">
                   <th className="px-4 py-3 font-medium">Ключевое слово</th>
                   <th className="px-4 py-3 font-medium">Позиция</th>
-                  <th className="px-4 py-3 font-medium">Объём</th>
+                  <th className="px-4 py-3 font-medium">Объём (введён вручную)</th>
+                  <th className="px-4 py-3 font-medium">Показы GSC</th>
                   <th className="px-4 py-3 font-medium">Изменение</th>
                   <th className="px-4 py-3 font-medium">Действия</th>
                 </tr>
@@ -191,7 +199,8 @@ const KeywordResearch = () => {
                   <tr key={item.id} className="border-b border-gray-100 text-sm text-gray-700">
                     <td className="px-4 py-3 font-medium text-gray-900">{item.keyword}</td>
                     <td className="px-4 py-3">{item.position ?? '—'}</td>
-                    <td className="px-4 py-3">{item.volume?.toLocaleString('ru-RU') ?? '—'}</td>
+                    <td className="px-4 py-3">{volumeCell(item)}</td>
+                    <td className="px-4 py-3">{item.impressions?.toLocaleString('ru-RU') ?? '—'}</td>
                     <td className="px-4 py-3">{typeof item.change === 'number' ? item.change : '—'}</td>
                     <td className="px-4 py-3">
                       <button type="button" onClick={() => void handleRemoveKeyword(item.id)} className="font-medium text-red-600 hover:text-red-700">

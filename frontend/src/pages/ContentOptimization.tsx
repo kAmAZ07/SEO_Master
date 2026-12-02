@@ -17,11 +17,21 @@ interface ContentRecommendation {
   description: string
 }
 
+interface MissingKeyword {
+  phrase: string
+  referenceDocs: number
+  referenceShare: number
+}
+
 interface ContentAnalysisResult {
-  score: number
+  score: number | null
+  scoreStatus?: string
+  scoreReason?: string | null
   wordCount: number
   keywordDensity: number
-  uniqueness: number
+  uniqueness: number | null
+  contentGap?: { status: string; reason?: string | null; gap: number | null; missingKeywords: MissingKeyword[] }
+  referenceProvenanceComplete?: boolean
   recommendations: ContentRecommendation[]
   issues: ContentIssue[]
   source?: string
@@ -32,9 +42,16 @@ interface OptimizedPageHistoryItem {
   id: string
   url: string
   keyword: string
-  score: number
+  score: number | null
   analyzedAt: string
 }
+
+const SCORE_REASONS: Record<string, string> = {
+  keywords_missing: 'не заданы ключевые фразы',
+  target_text_missing: 'нет текста для анализа',
+}
+
+const scoreReasonLabel = (reason: string) => SCORE_REASONS[reason] ?? reason
 
 const ContentOptimization = () => {
   const [searchParams] = useSearchParams()
@@ -139,7 +156,10 @@ const ContentOptimization = () => {
             </div>
             <div className="text-right">
               <p className="text-xs uppercase tracking-wide text-gray-400">Оценка</p>
-              <p className="text-4xl font-bold text-gray-900">{analysis.score}/100</p>
+              <p className="text-4xl font-bold text-gray-900">{analysis.score === null ? 'Нет данных' : `${analysis.score}/100`}</p>
+              {analysis.score === null && analysis.scoreReason && (
+                <p className="mt-1 text-xs text-gray-500">Причина: {scoreReasonLabel(analysis.scoreReason)}</p>
+              )}
             </div>
           </div>
 
@@ -160,9 +180,32 @@ const ContentOptimization = () => {
             </div>
             <div className="rounded-lg bg-gray-50 p-4">
               <p className="text-xs uppercase tracking-wide text-gray-400">Уникальность</p>
-              <p className="mt-2 text-2xl font-bold text-gray-900">{analysis.uniqueness}%</p>
+              <p className="mt-2 text-2xl font-bold text-gray-900">{analysis.uniqueness === null ? 'Не измеряется' : `${analysis.uniqueness}%`}</p>
             </div>
           </div>
+
+          {analysis.contentGap && (
+            <div className="mt-6 rounded-lg bg-gray-50 p-4">
+              <p className="text-xs uppercase tracking-wide text-gray-400">Content Gap</p>
+              {analysis.contentGap.gap === null ? (
+                <p className="mt-2 text-sm text-gray-700">Нет данных: не загружен эталонный корпус текстов или не заданы ключевые фразы.</p>
+              ) : (
+                <>
+                  <p className="mt-2 text-2xl font-bold text-gray-900">{analysis.contentGap.gap} п. п.</p>
+                  {analysis.referenceProvenanceComplete === false && (
+                    <p className="mt-1 text-xs text-amber-700">У эталонных текстов нет адреса, даты или права использования.</p>
+                  )}
+                  {analysis.contentGap.missingKeywords.length > 0 && (
+                    <ul className="mt-2 text-sm text-gray-700">
+                      {analysis.contentGap.missingKeywords.map((item) => (
+                        <li key={item.phrase}>{item.phrase}: есть в {item.referenceDocs} эталонных текстах ({Math.round(item.referenceShare * 100)} %)</li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-2">
             <div>
@@ -218,7 +261,7 @@ const ContentOptimization = () => {
                 </div>
                 <div className="text-right">
                   <p className="text-xs uppercase tracking-wide text-gray-400">Оценка</p>
-                  <p className="text-2xl font-bold text-gray-900">{item.score}</p>
+                  <p className="text-2xl font-bold text-gray-900">{item.score ?? '—'}</p>
                 </div>
               </div>
             ))}

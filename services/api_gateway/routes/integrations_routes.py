@@ -93,6 +93,7 @@ class IntegrationResponse(BaseModel):
     hmac_secret_expires_at: Optional[str] = None
     hmac_secret_grace_until: Optional[str] = None
     hmac_rotation: Optional[Dict[str, Any]] = None
+    health: Optional[Dict[str, Any]] = None
 
 
 class WordpressSecretResponse(IntegrationResponse):

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -33,9 +33,13 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api", tags=["Protected"])
 
 
-class AnalyzeBacklinkRequest(BaseModel):
+class AnalyzeOutboundLinksRequest(BaseModel):
     url: str
     projectId: Optional[str] = None
+
+
+OUTBOUND_LINK_LIMIT = 25
+NO_INBOUND_SOURCE_REASON = "no_inbound_link_source"
 
 
 def _serialize_backlink_row(row: Backlink, page: Page) -> Dict[str, Any]:
@@ -49,6 +53,16 @@ def _serialize_backlink_row(row: Backlink, page: Page) -> Dict[str, Any]:
         "discoveredAt": _serialize_datetime(row.discovered_at or row.created_at) or "",
         "source": "audit_schema.backlinks",
     }
+
+
+def _backlinks_envelope(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Входящие ссылки показываются только из подключённого источника, с явным покрытием (ТЗ §14.4).
+
+    Локальный разбор HTML страницы даёт исходящие ссылки и сюда не попадает.
+    """
+    if not items:
+        return {"status": "not_configured", "reason": NO_INBOUND_SOURCE_REASON, "coverage": None, "items": []}
+    return {"status": "partial", "reason": None, "coverage": "source_defined_partial", "items": items}
 
 
 def _load_project_backlinks(db: Session, project_ids: List[str], *, limit: int = 200) -> List[Dict[str, Any]]:
@@ -97,13 +111,11 @@ def _extract_links_from_html(html: str) -> List[Dict[str, str]]:
     return result
 
 
-async def _analyze_backlinks_live(url: str) -> List[Dict[str, Any]]:
-    """Scan outbound external links on the target page.
+async def _analyze_outbound_links(url: str) -> Dict[str, Any]:
+    """Аудит исходящих внешних ссылок одной страницы (ТЗ §14.4).
 
-    Note: this function discovers links going OUT from the target page, not
-    inbound backlinks pointing to it. True backlink data requires a third-party
-    index (e.g. Ahrefs, Moz) or Google Search Console.
-    Domain authority is not computable without such an API and is omitted.
+    Это ссылки С страницы на другие сайты, а не входящие обратные ссылки. Для входящих нужен
+    авторизованный источник; авторитет домена без него не вычисляется и не выдумывается.
     """
     target_host = _normalize_domain(url)
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
@@ -112,6 +124,7 @@ async def _analyze_backlinks_live(url: str) -> List[Dict[str, Any]]:
     links = _extract_links_from_html(response.text)
 
     rows: List[Dict[str, Any]] = []
+    truncated = False
     seen: set[str] = set()
     for link in links:
         href = link["href"]
@@ -120,22 +133,29 @@ async def _analyze_backlinks_live(url: str) -> List[Dict[str, Any]]:
             continue
         if href in seen:
             continue
+        if len(rows) >= OUTBOUND_LINK_LIMIT:
+            truncated = True
+            break
         seen.add(href)
         rows.append(
             {
                 "id": str(uuid.uuid4()),
-                "sourceUrl": href,
-                "targetUrl": url,
+                "pageUrl": url,
+                "href": href,
                 "type": link["type"],
-                "domainAuthority": None,
                 "anchorText": link["anchor"],
-                "discoveredAt": datetime.utcnow().isoformat(),
             }
         )
-        if len(rows) >= 25:
-            break
 
-    return rows
+    return {
+        "scope": "outbound",
+        "source": "live_html_scan",
+        "pageUrl": url,
+        "fetchedAt": datetime.now(timezone.utc).isoformat(),
+        "limit": OUTBOUND_LINK_LIMIT,
+        "truncated": truncated,
+        "items": rows,
+    }
 
 
 @router.get("/backlinks")
@@ -148,7 +168,7 @@ async def get_backlinks(
         project_ids = [str(_get_owned_project(projectId, current_user, db).id)]
     else:
         project_ids = _project_ids(_get_owned_projects(current_user, db))
-    return _load_project_backlinks(db, project_ids)
+    return _backlinks_envelope(_load_project_backlinks(db, project_ids))
 
 
 @router.get("/projects/{project_id}/backlinks")
@@ -158,21 +178,21 @@ async def get_project_backlinks(
     db: Session = Depends(get_db),
 ):
     project = _get_owned_project(project_id, current_user, db)
-    return _load_project_backlinks(db, [str(project.id)])
+    return _backlinks_envelope(_load_project_backlinks(db, [str(project.id)]))
 
 
-@router.post("/backlinks/analyze")
-async def analyze_backlink(
-    request: AnalyzeBacklinkRequest,
+@router.post("/outbound-links/analyze")
+async def analyze_outbound_links(
+    request: AnalyzeOutboundLinksRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     project = _resolve_project_for_private_flow(request.projectId, current_user, db)
     try:
-        rows = await _analyze_backlinks_live(request.url)
+        result = await _analyze_outbound_links(request.url)
     except Exception as exc:
-        logger.warning("Backlink live analysis failed",
+        logger.warning("Outbound link analysis failed",
                        extra={"project_id": str(project.id), "error_type": type(exc).__name__})
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Не удалось загрузить страницу для анализа ссылок. Проверьте URL и попробуйте снова.") from exc
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Не удалось загрузить страницу для анализа исходящих ссылок. Проверьте URL и попробуйте снова.") from exc
 
-    return rows
+    return result

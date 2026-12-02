@@ -58,3 +58,10 @@ def load_project_integration(project_id: str, platform: str) -> dict:
     service = IntegrationsService()
     with get_integrations_db() as db:
         return service.get_credentials(db, str(project_id), platform)
+
+
+def record_source_health(project_id: str, platform: str, record: dict) -> None:
+    """Сохраняет здоровье источника в `details.health`; интеграции нет — ничего не делает."""
+    service = IntegrationsService()
+    with get_integrations_db() as db:
+        service.record_health(db, str(project_id), platform, record)

@@ -67,7 +67,7 @@ const Dashboard = () => {
     { title: 'Проекты', value: stats?.totalProjects ?? 0, link: '/dashboard/projects' },
     { title: 'Активные аудиты', value: stats?.activeAudits ?? 0, link: '/audit' },
     { title: 'Ключевые слова', value: stats?.totalKeywords ?? 0, link: '/dashboard/keywords' },
-    { title: 'Обратных ссылок', value: stats?.totalBacklinks ?? 0, link: '/dashboard/backlinks' },
+    { title: 'Входящие ссылки', value: stats?.totalBacklinks ? stats.totalBacklinks : 'Нет источника', link: '/dashboard/outbound-links' },
   ]
 
   return (

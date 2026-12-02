@@ -11,9 +11,14 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy.orm import Session
 
+from services.project_integrations import source_health
 from services.project_integrations.credentials_vault import CredentialsVault
 from services.project_integrations.google_settings import GoogleConfigurationError, validate_google_token_settings
 from services.project_integrations.models import ProjectIntegration
+
+
+HEALTH_WRITE_INTERVAL_SECONDS = 60
+SOURCE_PLATFORMS = ("gsc", "ga4", "yandex")
 
 
 class IntegrationValidationError(ValueError):
@@ -391,6 +396,33 @@ class IntegrationsService:
             return self.get_yandex_credentials(db, project_id)
         raise IntegrationValidationError(f"Unsupported platform: {platform}")
 
+    def record_health(self, db: Session, project_id: str, platform: str, record: Dict[str, Any]) -> bool:
+        """Дописывает `details.health` (результат последней синхронизации). Одинаковое состояние чаще раза в минуту
+        не перезаписывается, чтобы частые чтения сводки не нагружали БД. `False`, если интеграции нет или запись пропущена."""
+        integration = self._get_integration(db, str(project_id), platform)
+        if integration is None:
+            return False
+        details = dict(integration.details or {})
+        previous = details.get("health") if isinstance(details.get("health"), dict) else {}
+        if previous.get("state") == record.get("state") and previous.get("reason") == record.get("reason") \
+                and self._seconds_since(previous.get("checked_at")) < HEALTH_WRITE_INTERVAL_SECONDS:
+            return False
+        details["health"] = dict(record)
+        integration.details = details
+        db.add(integration)
+        db.commit()
+        return True
+
+    @staticmethod
+    def _seconds_since(moment: Any) -> float:
+        try:
+            parsed = datetime.fromisoformat(str(moment))
+        except ValueError:
+            return float("inf")
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - parsed).total_seconds()
+
     def revoke_integration(self, db: Session, project_id: str, platform: str) -> None:
         integration = self._require_integration(db, str(project_id), platform)
         db.delete(integration)
@@ -523,6 +555,11 @@ class IntegrationsService:
 
         details = dict(integration.details or {})
         payload["status"] = str(details.get("status") or payload["status"])
+        if target_platform in SOURCE_PLATFORMS:
+            # Сохранённый ключ не доказывает доступ: состояние берётся из последней синхронизации (ТЗ §8.1).
+            health = source_health.effective_health(details)
+            payload["status"] = health["state"]
+            payload["health"] = health
         if target_platform == "tilda":
             payload["project_identifier"] = details.get("external_project_id")
             payload["page_mappings_count"] = len(details.get("page_mappings") or {})

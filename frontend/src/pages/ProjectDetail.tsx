@@ -122,9 +122,9 @@ const ProjectDetail = () => {
       link: `/dashboard/content?project=${project.id}`,
     },
     {
-      name: 'Ссылки',
-      description: 'Просмотрите исходящие ссылки страниц проекта и оцените их качество.',
-      link: `/dashboard/backlinks?project=${project.id}`,
+      name: 'Исходящие ссылки',
+      description: 'Проверьте внешние ссылки на странице: тип (dofollow/nofollow) и анкоры.',
+      link: `/dashboard/outbound-links?project=${project.id}`,
     },
   ]
 

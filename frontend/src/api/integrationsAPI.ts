@@ -64,6 +64,7 @@ interface RawIntegrationStatus {
   hmac_secret_expires_at?: string | null
   hmac_secret_grace_until?: string | null
   hmac_rotation?: Record<string, unknown> | null
+  health?: { state: string; reason?: string | null; provider_code?: string | null; checked_at?: string | null } | null
 }
 
 interface RawWordpressSecretResponse extends RawIntegrationStatus {
@@ -104,6 +105,14 @@ const mapIntegrationStatus = (item: RawIntegrationStatus): ProjectIntegrationSta
   hmacSecretExpiresAt: item.hmac_secret_expires_at ?? null,
   hmacSecretGraceUntil: item.hmac_secret_grace_until ?? null,
   hmacRotation: item.hmac_rotation ?? null,
+  health: item.health
+    ? {
+        state: item.health.state,
+        reason: item.health.reason ?? null,
+        providerCode: item.health.provider_code ?? null,
+        checkedAt: item.health.checked_at ?? null,
+      }
+    : null,
 })
 
 const mapWordpressSecretResponse = (item: RawWordpressSecretResponse): WordpressSecretResponse => ({

@@ -123,6 +123,9 @@ def _normalize_keyword_record(row: SemanticEvent) -> Dict[str, Any]:
         "id": keyword_id,
         "keyword": keyword,
         "volume": data.get("volume"),
+        # Записи до AL-14 хранили в `volume` показы GSC; происхождение у них неизвестно и так и помечается.
+        "volumeSource": data.get("volumeSource") or ("legacy_unverified" if data.get("volume") is not None else None),
+        "impressions": data.get("impressions"),
         "difficulty": data.get("difficulty"),
         "cpc": data.get("cpc"),
         "position": data.get("position"),

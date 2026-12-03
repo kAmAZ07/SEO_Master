@@ -53,6 +53,7 @@ PROFILES = (
         "tests/unit/test_api_gateway_error_headers.py",
         "tests/unit/test_api_gateway_protected_routes_layout.py",
         "tests/unit/test_keywords_and_content_routes.py",
+        "tests/unit/test_audit_pages_routes.py",
         "tests/unit/test_reports_routes.py",
         "tests/unit/test_outbound_links.py",
         "tests/unit/test_api_score_transparency.py",

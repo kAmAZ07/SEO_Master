@@ -351,3 +351,47 @@ def test_metrics_endpoint_no_longer_returns_zero_for_missing_cost():
     assert calculate_roi_metrics(cost=10.0, revenue=None, hitl_actions=0, automated_actions=0)["unavailable_reason"] == "revenue_missing"
     ok = calculate_roi_metrics(cost=100.0, revenue=0.0, hitl_actions=3, automated_actions=1, currency="RUB")
     assert (ok["cost_efficiency"], ok["roi_percent"], ok["automation_share_percent"]) == (0.0, -100.0, 25.0)
+
+
+# ---------------------------------------------------------------- строки отчёта (AL-17)
+
+def get_rows(api, report_id, project="p1", **params):
+    return api.get(f"/reporting/reports/{report_id}/rows", params={"project_id": project, **params})
+
+
+def test_rows_are_the_same_table_as_the_downloadable_csv(api):
+    import csv
+    import io
+
+    body = get_rows(api, "monthly-1").json()
+    expected = list(csv.reader(io.StringIO(compose.render_files(MONTH)["report.csv"].decode(), newline="")))
+    assert body["columns"] == expected[0] and body["rows"] == expected[1:] and body["row_count"] == len(expected) - 1
+    assert body["truncated"] is False and body["slice"] == "report"
+    assert "metric" in body["columns"] and "status" in body["columns"] and "reason" in body["columns"]
+
+
+def test_journal_rows_and_missing_journal(api):
+    assert get_rows(api, "monthly-1", slice="journal").json()["slice"] == "journal"
+    missing = get_rows(api, "weekly-1", slice="journal")
+    assert missing.status_code == 404 and missing.json()["detail"] == "journal_not_provided"
+
+
+def test_rows_are_capped_and_say_so(api, monkeypatch):
+    monkeypatch.setattr(main, "MAX_ROWS", 3)
+    body = get_rows(api, "monthly-1").json()
+    assert len(body["rows"]) == 3 and body["truncated"] is True and body["row_count"] > 3
+
+
+def test_rows_refuse_foreign_missing_legacy_and_unsupported_slices(api):
+    foreign, missing = get_rows(api, "monthly-1", project="p2"), get_rows(api, "no-such", project="p2")
+    assert (foreign.status_code, foreign.json()) == (404, {"detail": "report_not_found"}) == (missing.status_code, missing.json())
+    assert get_rows(api, "legacy-1").status_code == 409
+    for slice_name in ("aggregates", "raw_data", "changelog", "report_snapshot"):
+        assert get_rows(api, "monthly-1", slice=slice_name).status_code == 422
+    assert api.get("/reporting/reports/monthly-1/rows").status_code == 422
+
+
+def test_sample_rows_keep_the_sample_marker(api):
+    body = get_rows(api, "sample-1").json()
+    column = body["columns"].index("data_mode")
+    assert {row[column] for row in body["rows"]} == {"sample"}

@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.logging_config import get_logger
 
-from services.audit_service import schedule_runner, scheduling
+from services.audit_service import page_views, schedule_runner, scheduling
 from services.audit_service.config import settings
 from services.audit_service.db.session import get_session, init_db
 from services.audit_service.db.models import CrawlResult, PublicAuditResult
@@ -649,6 +649,29 @@ async def delete_crawl_schedule(project_id: str) -> dict:
     if not await schedule_runner.delete_schedule(get_session, project_id):
         raise HTTPException(status_code=404, detail="schedule_not_found")
     return {"project_id": project_id, "deleted": True}
+
+
+@app.get("/audit/{audit_id}/pages")
+async def list_audit_pages(audit_id: str, offset: int = Query(0, ge=0, le=1_000_000),
+                           limit: int = Query(50, ge=1, le=page_views.MAX_LIMIT),
+                           page_filter: page_views.PageFilter = Query("all", alias="filter")) -> dict:
+    """Лёгкие строки страниц полного аудита: без HTML и ссылок, постранично (AL-17)."""
+    async with get_session() as session:
+        result = await page_views.list_pages(session, audit_id, offset=offset, limit=limit, page_filter=page_filter)
+    if result is None:
+        raise HTTPException(status_code=404, detail="audit_not_found")
+    return result
+
+
+@app.get("/audit/{audit_id}/evidence")
+async def get_page_evidence(audit_id: str, url: str = Query(min_length=1, max_length=2048)) -> dict:
+    async with get_session() as session:
+        result = await page_views.get_evidence(session, audit_id, url)
+    if result is None:
+        raise HTTPException(status_code=404, detail="audit_not_found")
+    if isinstance(result, str):
+        raise HTTPException(status_code=404, detail=result)
+    return result
 
 
 @app.get("/audit/{audit_id}", response_model=AuditStatusResponse)

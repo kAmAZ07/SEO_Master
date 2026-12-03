@@ -79,7 +79,7 @@ def test_create_rejects_unsupported_types_and_extra_fields(client, body):
     assert seen.proxied == []
 
 
-@pytest.mark.parametrize("method, suffix", [("post", ""), ("get", "/r-1/manifest"), ("get", "/r-1/csv")])
+@pytest.mark.parametrize("method, suffix", [("post", ""), ("get", ""), ("get", "/r-1/manifest"), ("get", "/r-1/csv"), ("get", "/r-1/rows")])
 def test_foreign_or_unknown_project_gets_404_and_reporting_is_not_called(client, method, suffix):
     api, seen = client
     kwargs = {"json": {"reportType": "weekly"}} if method == "post" else {}
@@ -108,4 +108,23 @@ def test_only_report_headers_are_passed_to_the_browser(client):
 def test_only_report_and_journal_slices_are_exposed(client, slice_name):
     api, seen = client
     assert api.get("/api/projects/alias-of-owned/reports/r-1/csv", params={"slice": slice_name}).status_code == 422
+    assert seen.proxied == []
+
+
+def test_list_and_rows_use_the_owned_project_id_and_read_permission(client):
+    api, seen = client
+    assert api.get("/api/projects/alias-of-owned/reports", params={"limit": 20}).status_code == 200
+    assert api.get("/api/projects/alias-of-owned/reports/r-1/rows", params={"slice": "journal"}).status_code == 200
+    assert [p for _, p in seen.owned] == [Permission.READ, Permission.READ]
+    assert seen.proxied[0][:3] == ("GET", "/reporting/reports", {"project_id": "proj-owned", "limit": 20})
+    assert seen.proxied[1][:3] == ("GET", "/reporting/reports/r-1/rows", {"project_id": "proj-owned", "slice": "journal"})
+
+
+@pytest.mark.parametrize("url, params", [
+    ("/api/projects/alias-of-owned/reports", {"limit": 0}), ("/api/projects/alias-of-owned/reports", {"limit": 101}),
+    ("/api/projects/alias-of-owned/reports/r-1/rows", {"slice": "aggregates"}), ("/api/projects/alias-of-owned/reports/r-1/rows", {"slice": "../x"}),
+])
+def test_list_and_rows_validate_parameters_before_any_call(client, url, params):
+    api, seen = client
+    assert api.get(url, params=params).status_code == 422
     assert seen.proxied == []

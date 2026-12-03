@@ -51,11 +51,28 @@ def _group_of(query: str, groups: list[Mapping[str, Any]]) -> str:
     return UNGROUPED
 
 
+def _whole(value: object) -> int:
+    """Целое из строки GSC; нечисловое значение это неверные входные данные, а не ноль."""
+    if value is None or value == "":
+        return 0
+    number = decimal_of(value)
+    if number is None or number < 0 or number != number.to_integral_value():
+        raise ValueError("gsc_row_invalid")
+    return int(number)
+
+
+def _position(value: object) -> Decimal:
+    number = decimal_of(value)
+    if number is None or number < 0:
+        raise ValueError("gsc_row_invalid")
+    return number
+
+
 def _group_metrics(name: str, rows: list[Mapping[str, Any]], coverage: Decimal | None) -> list[dict[str, Any]]:
-    clicks = sum(int(r.get("clicks") or 0) for r in rows)
-    shows = sum(int(r.get("impressions") or 0) for r in rows)
-    weighted = [(Decimal(str(r["position"])), int(r.get("impressions") or 0)) for r in rows
-                if r.get("position") is not None and int(r.get("impressions") or 0) > 0]
+    clicks = sum(_whole(r.get("clicks")) for r in rows)
+    shows = sum(_whole(r.get("impressions")) for r in rows)
+    weighted = [(_position(r["position"]), _whole(r.get("impressions"))) for r in rows
+                if r.get("position") is not None and _whole(r.get("impressions")) > 0]
     weight = sum(w for _, w in weighted)
     position = None if not weight else sum(p * w for p, w in weighted) / weight
     ctr = None if not shows else Decimal(clicks) / Decimal(shows)
@@ -83,7 +100,7 @@ def search_groups(records: list[Mapping[str, Any]], groups: object, source: Mapp
     valid = [g for g in groups[:MAX_QUERY_GROUPS] if isinstance(g, Mapping) and str(g.get("name") or "").strip()]
     in_period = [r for r in records if _in_period(r.get("date"), start, end)]
     total = decimal_of(property_impressions)
-    detail = sum(int(r.get("impressions") or 0) for r in in_period)
+    detail = sum(_whole(r.get("impressions")) for r in in_period)
     coverage = None if not total else min(Decimal(1), Decimal(detail) / total)
     buckets: dict[str, list[Mapping[str, Any]]] = {str(g["name"]): [] for g in valid} | {UNGROUPED: []}
     for row in in_period:

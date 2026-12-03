@@ -14,6 +14,7 @@ from services.reporting_service.schemas import periods
 from services.reporting_service.schemas.schema_v1 import (
     COMPLETED_STATES,
     FORMULA_VERSIONS,
+    ROLLED_BACK_STATE,
     UNKNOWN_OUTCOME_STATE,
 )
 
@@ -127,6 +128,11 @@ def economics_metrics(costs: dict[str, Any], attributed_revenue: object) -> list
     return out
 
 
+def _updated(item: Mapping[str, Any]) -> datetime:
+    """Момент обновления строки операции; без читаемого времени строка считается самой старой."""
+    return parse_time(item.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)
+
+
 def _latest_by_operation(operations: Iterable[Any]) -> tuple[dict[str, Mapping[str, Any]], int]:
     """Логические операции: повторные строки одной операции (попытки) не множат счёт."""
     latest: dict[str, Mapping[str, Any]] = {}
@@ -137,7 +143,7 @@ def _latest_by_operation(operations: Iterable[Any]) -> tuple[dict[str, Mapping[s
         key = str(item["operation_id"])
         if key in latest:
             repeated += 1
-            if str(item.get("updated_at") or "") < str(latest[key].get("updated_at") or ""):
+            if _updated(item) < _updated(latest[key]):
                 continue
         latest[key] = item
     return latest, repeated
@@ -151,7 +157,7 @@ def _within(value: object, first: datetime, cutoff: datetime) -> bool:
 def hitl_metrics(operations: object, approvals: object, start: date, end: date) -> list[dict[str, Any]]:
     """HITL Execution Success v1 и сопутствующие счётчики. Когорта: операции с approval, созданные в периоде.
 
-    Знаменатель: verified, failed, conflict, verification_failed. Откат до границы периода убирает операцию
+    Знаменатель: verified, failed, conflict, verification_failed и откатанные (`rolled_back`). Откат до границы периода убирает операцию
     из числителя, но не из знаменателя. Операции без исхода и `outcome_unknown` показываются отдельно.
     """
     cutoff = periods.exclusive_end(end)
@@ -159,13 +165,21 @@ def hitl_metrics(operations: object, approvals: object, start: date, end: date) 
     logical, repeated = _latest_by_operation(operations if isinstance(operations, (list, tuple)) else ())
     cohort = [o for o in logical.values() if o.get("approval_id") and _within(o.get("created_at"), first, cutoff)]
     def state(op: Mapping[str, Any]) -> str:
-        return str(op.get("state") or "")
+        """Состояние на границе периода. Журнал помечает откатанную операцию `rolled_back` и теряет прежний исход,
+        поэтому откат после границы возвращает `verified` только при `verified_at` до границы."""
+        raw = str(op.get("state") or "")
+        if raw != ROLLED_BACK_STATE:
+            return raw
+        back, verified = parse_time(op.get("rolled_back_at")), parse_time(op.get("verified_at"))
+        if back is not None and back >= cutoff:
+            return "verified" if verified is not None and verified < cutoff else "applied_unverified"
+        return ROLLED_BACK_STATE
 
     def rolled(op: Mapping[str, Any]) -> bool:
         moment = parse_time(op.get("rolled_back_at"))
-        return moment is not None and moment < cutoff
+        return state(op) == ROLLED_BACK_STATE or (moment is not None and moment < cutoff)
 
-    completed = [o for o in cohort if state(o) in COMPLETED_STATES]
+    completed = [o for o in cohort if state(o) in COMPLETED_STATES or state(o) == ROLLED_BACK_STATE]
     unknown = [o for o in cohort if state(o) == UNKNOWN_OUTCOME_STATE]
     in_progress = len(cohort) - len(completed) - len(unknown)
     success = [o for o in completed if state(o) == "verified" and not rolled(o)]

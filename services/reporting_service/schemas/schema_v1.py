@@ -62,6 +62,7 @@ JOURNAL_STATES: Final = (
 )
 COMPLETED_STATES: Final = ("verified", "failed", "conflict", "verification_failed")
 UNKNOWN_OUTCOME_STATE: Final = "outcome_unknown"
+ROLLED_BACK_STATE: Final = "rolled_back"
 
 SECTIONS_BY_TYPE: Final = {
     "weekly": ("search", "core_web_vitals", "crawl", "tasks", "hitl", "journal"),

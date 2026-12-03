@@ -181,6 +181,32 @@ def test_rollback_after_cutoff_is_not_known_at_the_cutoff():
     assert (main["numerator"], main["denominator"]) == (1, 1)
 
 
+def test_rolled_back_state_stays_in_the_denominator_and_is_never_a_success():
+    """Журнал исполнения помечает откатанную операцию состоянием `rolled_back` и теряет прежний исход."""
+    ops = [
+        op("1", "verified"),
+        op("2", "rolled_back", rolled_back_at="2026-11-12T00:00:00Z", verified_at="2026-11-10T05:00:00Z"),
+        op("3", "rolled_back", rolled_back_at="2026-11-20T00:00:00Z", verified_at="2026-11-10T06:00:00Z"),
+        op("4", "rolled_back", rolled_back_at="2026-11-20T00:00:00Z"),
+        op("5", "rolled_back"),
+    ]
+    result = hitl(ops)
+    main = result["hitl_execution_success"]
+    # 1 проверена; 2 и 5 откачены до границы: в знаменателе без числителя; 3 проверена до границы, откат позже;
+    # 4 исход к границе неизвестен (нет verified_at): считается незавершённой.
+    assert (main["numerator"], main["denominator"], main["coverage"]) == (2, 4, Decimal("0.8"))
+    assert main["value"] == 50
+    assert (result["operations_in_progress"]["value"], result["operations_rolled_back"]["value"]) == (1, 2)
+
+
+def test_latest_row_of_an_operation_is_chosen_by_moment_not_by_text():
+    """12:00+03:00 это 09:00 UTC, раньше 10:00Z; по тексту порядок был бы обратным."""
+    ops = [op("1", "failed", updated_at="2026-11-10T12:00:00+03:00"),
+           op("1", "verified", updated_at="2026-11-10T10:00:00Z")]
+    assert hitl(ops)["hitl_execution_success"]["value"] == 100
+    assert hitl(list(reversed(ops)))["hitl_execution_success"]["value"] == 100
+
+
 def test_unfinished_and_unknown_operations_stay_out_of_the_denominator_but_are_reported():
     result = hitl([op("1", "verified"), op("2", "queued"), op("3", "verifying"), op("4", "outcome_unknown")])
     assert result["hitl_execution_success"]["denominator"] == 1
@@ -677,3 +703,22 @@ def test_numbers_use_a_decimal_point_without_exponent_or_trailing_zeros():
     assert [__import__("services.reporting_service.report_builders.rows", fromlist=["fmt"]).fmt(v) for v in
             (Decimal("1E+3"), Decimal("0.100000"), 5, 2.5, Decimal("1.0000005"), Decimal("1.0000015"), None, Decimal("0E-10"))] == [
         "1000", "0.1", "5", "2.5", "1", "1.000002", "", "0"]
+
+
+def test_manifest_row_count_ignores_line_breaks_inside_quoted_cells():
+    data = fresh(WEEK)
+    data["inputs"]["journal"] = [{"operation_id": "o1", "proposed_at": "2026-11-10T10:00:00Z", "state": "failed",
+                                  "error_reason": "line1\r\nline2\r\nline3"}]
+    files = compose.render_files(data)
+    manifest = compose.build_manifest(data, files, report_id="w", generated_at=NOW)
+    counted = {item["name"]: item["rows"] for item in manifest["files"]}
+    assert counted["journal.csv"] == 1
+    assert counted["report.csv"] == len(table(data))
+
+
+@pytest.mark.parametrize("bad", [{"clicks": "abc"}, {"impressions": -1}, {"impressions": 1.5}, {"position": "x"}])
+def test_invalid_gsc_row_is_a_controlled_error_not_a_python_message(bad):
+    row = {"date": "2026-11-10", "query": "a", "clicks": 1, "impressions": 5, "position": 2, **bad}
+    with pytest.raises(ValueError, match="^gsc_row_invalid$"):
+        sections.search_groups([row], [{"name": "g", "terms": ["a"], "match": "contains"}], {"state": "healthy"},
+                               date(2026, 11, 9), date(2026, 11, 15), 10)

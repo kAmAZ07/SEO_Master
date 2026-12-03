@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 from datetime import date, datetime
 from typing import Any, Mapping
@@ -165,6 +167,11 @@ def content_hash(files: Mapping[str, bytes]) -> str:
     return digest.hexdigest()
 
 
+def _data_rows(raw: bytes) -> int:
+    """Строки данных без заголовка. Переводы строк внутри ячеек в кавычках строкой не считаются."""
+    return max(0, sum(1 for _ in csv.reader(io.StringIO(raw.decode("utf-8"), newline=""))) - 1)
+
+
 def build_manifest(data: Mapping[str, Any], files: Mapping[str, bytes], *, report_id: str, generated_at: datetime) -> dict[str, Any]:
     ctx = _context(data)
     sample = ctx.data_mode == "sample"
@@ -178,7 +185,7 @@ def build_manifest(data: Mapping[str, Any], files: Mapping[str, bytes], *, repor
         "sample_data_notice": SAMPLE_NOTICE if sample else None,
         "source_snapshots": _snapshots(ctx, data),
         "files": [{"name": name, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
-                   "rows": max(0, raw.count(b"\r\n") - 1)} for name, raw in sorted(files.items())],
+                   "rows": _data_rows(raw)} for name, raw in sorted(files.items())],
         "unavailable_files": [] if "journal.csv" in files else [{"name": "journal.csv", "reason": _journal_reason(data)}],
         "content_hash": content_hash(files), "csv_rules": dict(CSV_RULES),
         "columns": {"report": [{"name": c, "type": REPORT_COLUMN_TYPES[c]} for c in REPORT_COLUMNS], "journal": list(JOURNAL_COLUMNS)},

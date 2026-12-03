@@ -103,4 +103,4 @@ async def download_report_csv(
         params={"project_id": str(project.id), "slice": slice_name}, timeout=30.0,
     )
     headers = {name: response.headers[name] for name in _PASSED_HEADERS if name in response.headers}
-    return Response(content=response.content, media_type="text/csv; charset=utf-8", headers=headers)
+    return Response(content=response.content, media_type="text/csv", headers=headers)

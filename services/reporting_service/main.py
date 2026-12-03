@@ -344,7 +344,7 @@ async def export_csv(
 
     filename = f"{report_id}-{slice_name.value}{'-sample' if sample else ''}.csv"
     headers["Content-Disposition"] = f'attachment; filename="{filename}"'
-    return StreamingResponse(iter([csv_bytes]), media_type="text/csv; charset=utf-8", headers=headers)
+    return StreamingResponse(iter([csv_bytes]), media_type="text/csv", headers=headers)
 
 
 @app.exception_handler(ValueError)

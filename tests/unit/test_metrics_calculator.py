@@ -6,7 +6,7 @@ def test_roi_calculator_basic():
     r = calculate_roi_metrics(cost=100.0, revenue=250.0, hitl_actions=2, automated_actions=8)
     assert r["profit"] == 150.0
     assert r["roi_percent"] > 0.0
-    assert 0.0 <= r["hitl_efficiency_percent"] <= 100.0
+    assert r["automation_share_percent"] == 80.0 and r["cost_efficiency"] == 2.5
 
 
 def test_trust_sentiment_range():

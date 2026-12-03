@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
@@ -18,6 +20,9 @@ from services.reporting_service.db.models import (
     ReportRow,
     YandexWebmasterDataRow,
 )
+from services.reporting_service.report_builders import compose
+from services.reporting_service.schemas import periods
+from services.reporting_service.schemas.schema_v1 import GENERATOR_VERSION, SCHEMA_VERSION
 from services.reporting_service.schemas.report import ReportGenerationRequest, ReportSource, ReportType
 
 
@@ -289,36 +294,30 @@ def _snapshot(
     }
 
 
-async def build_report(session: AsyncSession, request: ReportGenerationRequest) -> ReportRow:
-    period_start, period_end = _resolve_period(request)
+_SKIPPED = {"available": False, "status": "skipped", "reason": "not_requested", "records": [], "aggregate": {}}
+
+
+async def _fetch_source_results(request: ReportGenerationRequest, period_start: date, period_end: date) -> dict[str, dict[str, Any]]:
+    results = {name: {"source": name, **_SKIPPED} for name in ("gsc", "ga4", "yandex")}
     source_set = set(request.include_sources)
+    calls = {
+        ReportSource.GSC: ("gsc", fetch_gsc_rows, (request.project_id, request.root_url, period_start, period_end)),
+        ReportSource.GA4: ("ga4", fetch_ga4_rows, (request.project_id, period_start, period_end)),
+        ReportSource.YANDEX: ("yandex", fetch_yandex_rows, (request.project_id, period_start, period_end)),
+    }
+    tasks = {name: asyncio.create_task(asyncio.to_thread(func, *args))
+             for source, (name, func, args) in calls.items() if source in source_set}
+    for name, task in tasks.items():
+        results[name] = await task
+    return results
 
-    gsc_result = {"source": "gsc", "available": False, "status": "skipped", "reason": "not_requested", "records": [], "aggregate": {}}
-    ga4_result = {"source": "ga4", "available": False, "status": "skipped", "reason": "not_requested", "records": [], "aggregate": {}}
-    yandex_result = {"source": "yandex", "available": False, "status": "skipped", "reason": "not_requested", "records": [], "aggregate": {}}
 
-    tasks: dict[ReportSource, asyncio.Task] = {}
-    if ReportSource.GSC in source_set:
-        tasks[ReportSource.GSC] = asyncio.create_task(
-            asyncio.to_thread(fetch_gsc_rows, request.project_id, request.root_url, period_start, period_end)
-        )
-    if ReportSource.GA4 in source_set:
-        tasks[ReportSource.GA4] = asyncio.create_task(
-            asyncio.to_thread(fetch_ga4_rows, request.project_id, period_start, period_end)
-        )
-    if ReportSource.YANDEX in source_set:
-        tasks[ReportSource.YANDEX] = asyncio.create_task(
-            asyncio.to_thread(fetch_yandex_rows, request.project_id, period_start, period_end)
-        )
-
-    for source, task in tasks.items():
-        result = await task
-        if source == ReportSource.GSC:
-            gsc_result = result
-        elif source == ReportSource.GA4:
-            ga4_result = result
-        elif source == ReportSource.YANDEX:
-            yandex_result = result
+async def build_report(session: AsyncSession, request: ReportGenerationRequest) -> ReportRow:
+    if request.report_type in (ReportType.WEEKLY, ReportType.MONTHLY):
+        return await build_periodic_report(session, request)
+    period_start, period_end = _resolve_period(request)
+    results = await _fetch_source_results(request, period_start, period_end)
+    gsc_result, ga4_result, yandex_result = results["gsc"], results["ga4"], results["yandex"]
 
     await _persist_raw_rows(session, request.project_id, period_end, gsc_result, ga4_result, yandex_result)
 
@@ -371,6 +370,89 @@ async def build_report(session: AsyncSession, request: ReportGenerationRequest) 
             metrics={"report_id": report_id, "report_type": request.report_type.value, "aggregates": aggregates},
         )
     )
+    await session.commit()
+    await session.refresh(report)
+    return report
+
+
+def _snapshot_id(source: str, period: tuple[date, date], result: dict[str, Any]) -> str:
+    provenance = result.get("provenance") or {}
+    basis = {"source": source, "period": [d.isoformat() for d in period], "state": result.get("state"),
+             "aggregate": result.get("aggregate"), "rows": len(result.get("records") or []),
+             "fetched_at": provenance.get("fetched_at")}
+    return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def _source_entry(result: dict[str, Any], period: tuple[date, date], data_mode: str) -> dict[str, Any]:
+    provenance = result.get("provenance") or {}
+    return {**_source_status(result), "snapshot_id": _snapshot_id(str(result.get("source")), period, result),
+            "captured_at": provenance.get("fetched_at"), "units": provenance.get("units") or {}, "data_mode": data_mode}
+
+
+def _sample_results(request: ReportGenerationRequest) -> dict[str, dict[str, Any]]:
+    """Пример данных из запроса: коннекторы не вызываются, сырые таблицы не пишутся."""
+    given = request.sample_data
+    out: dict[str, dict[str, Any]] = {}
+    for name in ("gsc", "ga4", "yandex"):
+        item = getattr(given, name, None) if given else None
+        if item is None:
+            out[name] = {"source": name, **_SKIPPED, "reason": "not_provided_in_sample"}
+            continue
+        out[name] = {"source": name, "available": True, "status": "ok", "state": "sample", "reason": None,
+                     "records": item.records, "aggregate": item.aggregate, "provenance": {"availability": "sample"},
+                     **({"detail_coverage": "limited"} if name == "gsc" else {})}
+    return out
+
+
+async def _empty_history() -> dict[str, Any]:
+    return {"count": 0, "insufficient_count": 0, "delta": None, "history": []}
+
+
+def _inputs_payload(request: ReportGenerationRequest) -> dict[str, Any]:
+    if request.inputs is None:
+        return {}
+    return request.inputs.model_dump(mode="json", exclude_none=True)
+
+
+async def build_periodic_report(session: AsyncSession, request: ReportGenerationRequest) -> ReportRow:
+    """Weekly и monthly отчёты схемы v1. Файлы собираются чистой функцией из того, что сохранено в `data`."""
+    as_of = request.as_of or datetime.now(timezone.utc).date()
+    period_start, period_end = periods.resolve(request.report_type.value, request.period_start, request.period_end, as_of)
+    sample = request.data_mode == "sample"
+    results = _sample_results(request) if sample else await _fetch_source_results(request, period_start, period_end)
+    if not sample:
+        await _persist_raw_rows(session, request.project_id, period_end, results["gsc"], results["ga4"], results["yandex"])
+    if sample:
+        ff_score = (request.sample_data.ff_score if request.sample_data and request.sample_data.ff_score else await _empty_history())
+        changelog: dict[str, Any] = {"summary": {}, "events": []}
+    else:
+        ff_score = await _load_ffscore_history(session, request.project_id, period_start, period_end)
+        changelog = await _load_changelog(session, request.project_id, period_start, period_end)
+        changelog["summary"] = {**changelog["summary"], "authoritative": False, "note": "legacy_applied_flag_is_not_verification"}
+    aggregates = {name: results[name].get("aggregate", {}) for name in ("gsc", "ga4", "yandex")}
+    aggregates.update({"ff_score": ff_score, "changelog": changelog["summary"]})
+    report_id = f"{request.report_type.value}-{uuid.uuid4().hex[:12]}"
+    period = (period_start, period_end)
+    data: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION, "generator_version": GENERATOR_VERSION,
+        "report_type": request.report_type.value, "data_mode": request.data_mode, "project_id": request.project_id,
+        "period": {"start": period_start.isoformat(), "end": period_end.isoformat()},
+        "sources": [_source_entry(results[name], period, request.data_mode) for name in ("gsc", "ga4", "yandex")],
+        "raw": {name: results[name].get("records", []) for name in ("gsc", "ga4", "yandex")},
+        "aggregates": aggregates, "changelog": changelog, "inputs": _inputs_payload(request), "metadata": request.metadata,
+    }
+    data["report_snapshot"] = _snapshot(request.project_id, request.root_url, request.report_type, period_start, period_end,
+                                        aggregates, changelog)
+    generated_at = datetime.now(timezone.utc)
+    files = compose.render_files(data)
+    data["manifest"] = compose.build_manifest(data, files, report_id=report_id, generated_at=generated_at)
+    report = ReportRow(report_id=report_id, project_id=request.project_id, root_url=request.root_url, created_at=generated_at, data=data)
+    session.add(report)
+    if not sample:  # пример данных не должен попадать в историю метрик проекта
+        session.add(MetricsHistoryRow(metric_id=f"report-aggregates-{report_id}", project_id=request.project_id,
+                                      root_url=request.root_url, created_at=generated_at,
+                                      metrics={"report_id": report_id, "report_type": request.report_type.value,
+                                               "data_mode": request.data_mode, "aggregates": aggregates}))
     await session.commit()
     await session.refresh(report)
     return report

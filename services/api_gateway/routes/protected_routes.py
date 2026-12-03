@@ -14,6 +14,7 @@ from services.api_gateway.routes.protected.hitl_routes import router as hitl_rou
 from services.api_gateway.routes.protected.backlinks_routes import router as backlinks_router
 from services.api_gateway.routes.protected.content_routes import router as content_router
 from services.api_gateway.routes.protected.keywords_routes import router as keywords_router
+from services.api_gateway.routes.protected.reports_routes import router as reports_router
 
 router = APIRouter()
 for _sub in (
@@ -25,5 +26,6 @@ for _sub in (
     backlinks_router,
     content_router,
     keywords_router,
+    reports_router,
 ):
     router.include_router(_sub)

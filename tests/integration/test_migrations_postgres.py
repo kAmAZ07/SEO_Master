@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="TEST_PG_ADMIN_URL is not 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "20260414_001_crawl_partitions"
 PREVIOUS_HEAD = "20261109_001_hitl_barrier"
-HEAD = "20261130_001_event_outbox"
+HEAD = "20261203_001_crawl_schedules"
 AL4_TABLES = ("workspaces", "workspace_members", "projects", "domain_authorizations", "legacy_project_id_map", "public_audit_results")
 
 

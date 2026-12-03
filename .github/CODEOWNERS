@@ -38,7 +38,14 @@
 /tests/unit/test_api_gateway_error_headers.py @sshpv
 /tests/unit/test_api_gateway_protected_routes_layout.py @sshpv
 /tests/unit/test_api_score_transparency.py @sshpv
+/tests/unit/test_audit_benchmark_corpus.py @sshpv
+/tests/unit/test_audit_browser_pool.py @sshpv
 /tests/unit/test_audit_crawl_frontier.py @sshpv
+/tests/unit/test_audit_rate_limit.py @sshpv
+/tests/unit/test_audit_schedule.py @sshpv
+/tests/benchmark/ @sshpv
+/docs/BENCHMARK.md @sshpv
+/docs/benchmarks/ @sshpv
 /tests/unit/test_audit_job_recovery.py @sshpv
 /tests/unit/test_audit_task_created_handler.py @sshpv
 /tests/unit/test_audit_top_findings.py @sshpv

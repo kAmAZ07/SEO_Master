@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.logging_config import get_logger
 
+from services.audit_service import schedule_runner, scheduling
 from services.audit_service.config import settings
 from services.audit_service.db.session import get_session, init_db
 from services.audit_service.db.models import CrawlResult, PublicAuditResult
@@ -23,6 +24,7 @@ from services.audit_service.schemas.audit import (
     FullAuditResponse,
     PublicAuditRequest,
     PublicAuditResponse,
+    ScheduleRequest,
 )
 from services.audit_service.crawler.technical_audit import (
     run_full_audit_pipeline,
@@ -71,6 +73,7 @@ _PROGRESS_MIN_INTERVAL_S = 0.5
 _QUEUE_POLL_SECONDS = 1.0
 _ORPHAN_SWEEP_SECONDS = 30.0
 _FULL_CONCURRENT_JOBS = 1
+_SCHEDULE_TICK_SECONDS = 30.0
 
 
 def _public_slots() -> asyncio.Semaphore:
@@ -157,8 +160,12 @@ def _schedule_audit(audit_id: str, row_cls: AuditModel, runner: AuditRunner) -> 
 async def _dispatch_saved_audits(stop: asyncio.Event) -> None:
     loop = asyncio.get_running_loop()
     next_sweep = loop.time() + _ORPHAN_SWEEP_SECONDS
+    next_schedule = loop.time()
     while not stop.is_set():
         try:
+            if loop.time() >= next_schedule:
+                next_schedule = loop.time() + _SCHEDULE_TICK_SECONDS
+                await schedule_runner.run_due_schedules(get_session, _full_audit_denial)
             if loop.time() >= next_sweep:
                 await recover_orphaned_public_audits()
                 await sweep_orphaned_full_audits(get_session)
@@ -611,6 +618,37 @@ async def cancel_public_audit(audit_id: str) -> dict:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     return build_public_view(await _get_public_row(audit_id))
+
+
+def _schedule_error(error: scheduling.ScheduleError) -> HTTPException:
+    return HTTPException(status_code=404 if str(error) == "project_not_found" else 422, detail=str(error))
+
+
+@app.put("/audit/schedules/{project_id}")
+async def put_crawl_schedule(project_id: str, payload: ScheduleRequest) -> dict:
+    """Задаёт расписание плановых полных обходов проекта (ТЗ §7.2). Служба внутренняя, как и остальные `/audit`."""
+    try:
+        row = await schedule_runner.put_schedule(
+            get_session, project_id, cron=payload.cron, timezone_name=payload.timezone,
+            enabled=payload.enabled, catch_up=payload.catch_up)
+    except scheduling.ScheduleError as error:
+        raise _schedule_error(error) from None
+    return schedule_runner.public_view(row)
+
+
+@app.get("/audit/schedules/{project_id}")
+async def get_crawl_schedule(project_id: str) -> dict:
+    row = await schedule_runner.get_schedule(get_session, project_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="schedule_not_found")
+    return schedule_runner.public_view(row)
+
+
+@app.delete("/audit/schedules/{project_id}")
+async def delete_crawl_schedule(project_id: str) -> dict:
+    if not await schedule_runner.delete_schedule(get_session, project_id):
+        raise HTTPException(status_code=404, detail="schedule_not_found")
+    return {"project_id": project_id, "deleted": True}
 
 
 @app.get("/audit/{audit_id}", response_model=AuditStatusResponse)

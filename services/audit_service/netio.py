@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, replace
 from typing import Callable, Optional
@@ -13,6 +14,7 @@ from typing import Callable, Optional
 from shared.netpolicy import FetchResult, NetPolicy, NetPolicyError, SafeHttpClient, Target, parse_target, resolve_public
 
 from services.audit_service.config import settings
+from services.audit_service.crawler.rate_limit import OriginLimiter, origin_of, parse_retry_after
 from services.audit_service.public_policy import (
     HTML_MAX_BYTES,
     PUBLIC_CONNECT_TIMEOUT_S,
@@ -85,6 +87,7 @@ class AuditFetcher:
     client: SafeHttpClient
     budget: Budget
     base_policy: NetPolicy
+    limiter: Optional[OriginLimiter] = None  # лимит нагрузки на origin; задаётся только полному обходу
 
     @classmethod
     def create(cls, budget: Optional[Budget] = None, client: Optional[SafeHttpClient] = None) -> "AuditFetcher":
@@ -119,7 +122,26 @@ class AuditFetcher:
             connect_timeout=min(self.base_policy.connect_timeout, remaining),
             max_body_bytes=max_body_bytes or self.base_policy.max_body_bytes,
         )
-        return await self.client.fetch(url, method=method, headers=headers, policy=policy)
+        if self.limiter is None:
+            return await self.client.fetch(url, method=method, headers=headers, policy=policy)
+        origin = origin_of(url)
+        slot = self.limiter.slot(origin)
+        try:
+            # Ожидание места входит в бюджет времени: просроченный обход заканчивается, а не висит.
+            await asyncio.wait_for(slot.__aenter__(), timeout=max(remaining, 0.001))
+        except asyncio.TimeoutError:
+            raise BudgetExhausted("deadline") from None
+        try:
+            result = await self.client.fetch(url, method=method, headers=headers, policy=policy)
+        except BaseException as exc:
+            await slot.__aexit__(type(exc), exc, exc.__traceback__)
+            raise
+        await slot.__aexit__(None, None, None)
+        if result.status in (429, 503):
+            pause = parse_retry_after(result.headers.get("retry-after") or result.headers.get("Retry-After"))
+            if pause is not None:
+                self.limiter.note_retry_after(origin, pause)
+        return result
 
     async def precheck(self, url: str) -> None:
         """Проверяет адрес политикой без запроса: схема, порт, userinfo, разрешение имени в публичные адреса.

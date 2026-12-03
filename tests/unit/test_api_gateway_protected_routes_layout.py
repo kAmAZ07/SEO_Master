@@ -31,6 +31,8 @@ EXPECTED_OPERATIONS = [
     ("GET", "/api/projects/{project_id}"),
     ("GET", "/api/projects/{project_id}/backlinks"),
     ("GET", "/api/projects/{project_id}/content/optimized"),
+    ("GET", "/api/projects/{project_id}/reports/{report_id}/csv"),
+    ("GET", "/api/projects/{project_id}/reports/{report_id}/manifest"),
     ("GET", "/api/tasks"),
     ("PATCH", "/api/auth/profile"),
     ("POST", "/api/audit/full"),
@@ -48,6 +50,7 @@ EXPECTED_OPERATIONS = [
     ("POST", "/api/keywords/search"),
     ("POST", "/api/keywords/tracked"),
     ("POST", "/api/projects"),
+    ("POST", "/api/projects/{project_id}/reports"),
 ]
 
 
@@ -68,7 +71,7 @@ def test_protected_routes_are_split_by_domain():
     import importlib
 
     for name in (
-        "auth", "dashboard", "projects", "audit", "hitl", "backlinks", "content", "keywords",
+        "auth", "dashboard", "projects", "audit", "hitl", "backlinks", "content", "keywords", "reports",
     ):
         module = importlib.import_module(f"services.api_gateway.routes.protected.{name}_routes")
         assert module.router.routes, f"{name}_routes не содержит маршрутов"

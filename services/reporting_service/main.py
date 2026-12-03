@@ -1,4 +1,5 @@
 ﻿import asyncio
+import hashlib
 from datetime import datetime, timezone
 from typing import Any
 from fastapi import FastAPI, HTTPException, Query
@@ -15,7 +16,7 @@ from services.reporting_service.events.ff_score_recalculated_handler import mayb
 from services.event_alerts import start_alerts
 from services.event_health import events_router
 from services.reporting_service.connectors.gsc_connector import fetch_gsc_summary
-from services.reporting_service.report_builders import build_report
+from services.reporting_service.report_builders import build_report, compose
 from services.reporting_service.schemas.report import MetricsCalculationRequest, ReportGenerationRequest, ReportSlice
 
 app = FastAPI(title="Reporting Service", version="0.1.0")
@@ -239,30 +240,49 @@ async def get_project_summary(project_id: str, root_url: str | None = None) -> d
 async def create_report(request: ReportGenerationRequest) -> dict:
     async with get_session() as session:
         report = await build_report(session, request)
+    data = report.data if isinstance(report.data, dict) else {}
     return {
         "report_id": report.report_id,
         "status": "created",
-        "report_type": report.data.get("report_type") if isinstance(report.data, dict) else None,
-        "period": report.data.get("period") if isinstance(report.data, dict) else None,
-        "sources": report.data.get("sources") if isinstance(report.data, dict) else None,
+        "report_type": data.get("report_type"),
+        "data_mode": data.get("data_mode"),
+        "period": data.get("period"),
+        "sources": data.get("sources"),
+        "manifest": data.get("manifest"),
     }
 
 
-@app.get("/reporting/reports/{report_id}")
-async def get_report(report_id: str) -> dict:
+async def _load_report(report_id: str, project_id: str) -> ReportRow:
+    """Отчёт чужого проекта неотличим от несуществующего: 404 без утечки факта существования."""
     async with get_session() as session:
         res = await session.execute(select(ReportRow).where(ReportRow.report_id == report_id))
         row = res.scalar_one_or_none()
-        if row is None:
-            raise HTTPException(status_code=404, detail="report_not_found")
-        return {
-            "report_id": row.report_id,
-            "project_id": row.project_id,
-            "root_url": row.root_url,
-            "report_type": row.data.get("report_type") if isinstance(row.data, dict) else None,
-            "created_at": row.created_at,
-            "data": row.data,
-        }
+    if row is None or row.project_id != project_id:
+        raise HTTPException(status_code=404, detail="report_not_found")
+    return row
+
+
+@app.get("/reporting/reports/{report_id}")
+async def get_report(report_id: str, project_id: str = Query(min_length=1, max_length=128)) -> dict:
+    row = await _load_report(report_id, project_id)
+    return {
+        "report_id": row.report_id,
+        "project_id": row.project_id,
+        "root_url": row.root_url,
+        "report_type": row.data.get("report_type") if isinstance(row.data, dict) else None,
+        "created_at": row.created_at,
+        "data": row.data,
+    }
+
+
+@app.get("/reporting/reports/{report_id}/manifest")
+async def get_manifest(report_id: str, project_id: str = Query(min_length=1, max_length=128)) -> dict:
+    row = await _load_report(report_id, project_id)
+    data = row.data if isinstance(row.data, dict) else {}
+    manifest = data.get("manifest")
+    if not isinstance(manifest, dict):
+        raise HTTPException(status_code=409, detail="report_schema_unsupported")
+    return {**manifest, "verification": compose.verify_manifest(data, manifest)}
 
 
 @app.post("/reporting/metrics")
@@ -272,6 +292,7 @@ async def calculate_metrics(payload: MetricsCalculationRequest) -> dict:
         revenue=payload.revenue,
         hitl_actions=payload.hitl_actions,
         automated_actions=payload.automated_actions,
+        currency=payload.currency,
     )
     ts = calculate_trust_sentiment(**payload.trust_inputs)
 
@@ -290,20 +311,40 @@ async def calculate_metrics(payload: MetricsCalculationRequest) -> dict:
     return {"metric_id": str(metric_id), "roi": roi, "trust": ts}
 
 
+_V1_SLICES = {ReportSlice.REPORT: "report.csv", ReportSlice.JOURNAL: "journal.csv"}
+
+
+def _v1_file(data: dict, slice_name: ReportSlice) -> bytes:
+    try:
+        files = compose.render_files(data)
+    except compose.ReportSchemaUnsupported as exc:
+        raise HTTPException(status_code=409, detail="report_schema_unsupported") from exc
+    raw = files.get(_V1_SLICES[slice_name])
+    if raw is None:
+        raise HTTPException(status_code=404, detail="journal_not_provided")
+    return raw
+
+
 @app.get("/reporting/export/csv/{report_id}")
 async def export_csv(
     report_id: str,
+    project_id: str = Query(min_length=1, max_length=128),
     slice_name: ReportSlice = Query(default=ReportSlice.REPORT_SNAPSHOT, alias="slice"),
 ):
-    async with get_session() as session:
-        res = await session.execute(select(ReportRow).where(ReportRow.report_id == report_id))
-        row = res.scalar_one_or_none()
-        if row is None:
-            raise HTTPException(status_code=404, detail="report_not_found")
-        csv_bytes = export_report_slice(row.data, slice_name.value)
+    row = await _load_report(report_id, project_id)
+    data = row.data if isinstance(row.data, dict) else {}
+    sample = data.get("data_mode") == "sample"
+    headers = {"X-Report-Data-Mode": str(data.get("data_mode") or "legacy")}
+    if slice_name in _V1_SLICES:
+        csv_bytes = _v1_file(data, slice_name)
+        headers["X-Report-Schema-Version"] = str(data.get("schema_version"))
+        headers["X-Content-SHA256"] = hashlib.sha256(csv_bytes).hexdigest()
+    else:
+        csv_bytes = export_report_slice(data, slice_name.value)
 
-    filename = f"{report_id}-{slice_name.value}.csv"
-    return StreamingResponse(iter([csv_bytes]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    filename = f"{report_id}-{slice_name.value}{'-sample' if sample else ''}.csv"
+    headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return StreamingResponse(iter([csv_bytes]), media_type="text/csv; charset=utf-8", headers=headers)
 
 
 @app.exception_handler(ValueError)

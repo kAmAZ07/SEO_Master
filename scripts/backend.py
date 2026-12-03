@@ -53,6 +53,7 @@ PROFILES = (
         "tests/unit/test_api_gateway_error_headers.py",
         "tests/unit/test_api_gateway_protected_routes_layout.py",
         "tests/unit/test_keywords_and_content_routes.py",
+        "tests/unit/test_reports_routes.py",
         "tests/unit/test_outbound_links.py",
         "tests/unit/test_api_score_transparency.py",
         "tests/unit/test_domain_verification.py",
@@ -110,6 +111,8 @@ PROFILES = (
         "tests/unit/test_source_health.py",
         "tests/unit/test_source_connectors.py",
         "tests/unit/test_reporting_score_metrics.py",
+        "tests/unit/test_report_v1.py",
+        "tests/unit/test_report_v1_service.py",
         "tests/unit/test_google_auth.py",
     )),
     Profile("tilda", "adapters/tilda-adapter/requirements.txt", (

@@ -73,6 +73,9 @@
 /tests/unit/test_source_connectors.py @sshpv
 /tests/unit/test_outbound_links.py @sshpv
 /tests/unit/test_reporting_score_metrics.py @sshpv
+/tests/unit/test_report_v1.py @sshpv
+/tests/unit/test_report_v1_service.py @sshpv
+/tests/unit/test_reports_routes.py @sshpv
 /tests/unit/test_netpolicy.py @sshpv
 /tests/unit/test_project_integrations_service.py @sshpv
 /tests/unit/test_google_auth.py @sshpv

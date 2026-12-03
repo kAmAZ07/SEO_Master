@@ -1,4 +1,6 @@
 from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, AnyUrl, Field
 
 
@@ -61,3 +63,12 @@ class AuditStatusResponse(BaseModel):
     pages: list
     created_at: datetime
     updated_at: datetime
+
+
+class ScheduleRequest(BaseModel):
+    """Расписание плановых обходов проекта (ТЗ §7.2). Проверка выражения и пояса выполняется в `scheduling`."""
+
+    cron: str = Field(..., min_length=1, max_length=64)
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
+    enabled: bool = True
+    catch_up: Literal["skip", "run_once"] = "skip"

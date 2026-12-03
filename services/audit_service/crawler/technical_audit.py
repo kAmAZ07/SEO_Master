@@ -6,6 +6,7 @@ from shared.netpolicy import NetPolicyError, Target
 from shared.projects.scope import ScopeError, scope_from_url
 from sqlalchemy import select
 
+from services.audit_service.crawler.rate_limit import OriginLimiter
 from services.audit_service.crawler.public_crawler import crawl_public
 from services.audit_service.analyzers.meta_checker import check_meta, check_canonical
 from services.audit_service.analyzers.link_checker import check_links_404
@@ -967,6 +968,8 @@ async def _run_audit_pipeline(
     public = row.mode == "public"
     if fetcher is None:
         fetcher = AuditFetcher.create(budget=_job_budget(public))
+        if not public:
+            fetcher.limiter = OriginLimiter()
     return await run_audit_core(
         root_url=row.root_url,
         mode=row.mode,

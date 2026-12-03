@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "kind": "browser_pool",
+  "created_at": "2026-12-03T08:01:44+00:00",
+  "renders_per_run": 60,
+  "repeats": 3,
+  "environment": {
+    "python": "3.11.18",
+    "platform": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+    "cpu_count": 2,
+    "playwright": "1.49.1",
+    "chrome": "/usr/bin/google-chrome",
+    "network": "127.0.0.1"
+  },
+  "results": [
+    {
+      "pool_size": 1,
+      "runs": [
+        {
+          "pool_size": 1,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 12.86,
+          "renders_per_s": 4.67,
+          "latency_ms_p50": 7268.7,
+          "latency_ms_p95": 12529.7,
+          "peak_browser_rss_mb": 840.2,
+          "peak_busy": 1,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 3,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.14,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        },
+        {
+          "pool_size": 1,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 11.6,
+          "renders_per_s": 5.17,
+          "latency_ms_p50": 5980.6,
+          "latency_ms_p95": 11226.6,
+          "peak_browser_rss_mb": 841.0,
+          "peak_busy": 1,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 3,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.12,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        },
+        {
+          "pool_size": 1,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 12.91,
+          "renders_per_s": 4.65,
+          "latency_ms_p50": 6872.4,
+          "latency_ms_p95": 12531.5,
+          "peak_browser_rss_mb": 841.6,
+          "peak_busy": 1,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 3,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.09,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        }
+      ],
+      "renders_per_s": {
+        "min": 4.65,
+        "median": 4.67,
+        "max": 5.17
+      }
+    },
+    {
+      "pool_size": 2,
+      "runs": [
+        {
+          "pool_size": 2,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 10.32,
+          "renders_per_s": 5.81,
+          "latency_ms_p50": 5504.1,
+          "latency_ms_p95": 10018.6,
+          "peak_browser_rss_mb": 1679.5,
+          "peak_busy": 2,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 2,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.15,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        },
+        {
+          "pool_size": 2,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 10.39,
+          "renders_per_s": 5.77,
+          "latency_ms_p50": 5847.9,
+          "latency_ms_p95": 10103.3,
+          "peak_browser_rss_mb": 1758.7,
+          "peak_busy": 2,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 2,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.11,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        },
+        {
+          "pool_size": 2,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 9.89,
+          "renders_per_s": 6.07,
+          "latency_ms_p50": 5698.2,
+          "latency_ms_p95": 9648.9,
+          "peak_browser_rss_mb": 1836.3,
+          "peak_busy": 2,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 2,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.14,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        }
+      ],
+      "renders_per_s": {
+        "min": 5.77,
+        "median": 5.81,
+        "max": 6.07
+      }
+    },
+    {
+      "pool_size": 5,
+      "runs": [
+        {
+          "pool_size": 5,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 12.35,
+          "renders_per_s": 4.86,
+          "latency_ms_p50": 7628.6,
+          "latency_ms_p95": 12239.3,
+          "peak_browser_rss_mb": 4377.4,
+          "peak_busy": 5,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 5,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.13,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        },
+        {
+          "pool_size": 5,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 12.93,
+          "renders_per_s": 4.64,
+          "latency_ms_p50": 8246.1,
+          "latency_ms_p95": 12901.7,
+          "peak_browser_rss_mb": 4693.7,
+          "peak_busy": 5,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 5,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.13,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        },
+        {
+          "pool_size": 5,
+          "renders": 60,
+          "rendered_ok": 60,
+          "wall_s": 12.42,
+          "renders_per_s": 4.83,
+          "latency_ms_p50": 7556.6,
+          "latency_ms_p95": 12398.4,
+          "peak_browser_rss_mb": 5004.5,
+          "peak_busy": 5,
+          "contexts_opened": 62,
+          "contexts_leaked": 0,
+          "browsers_launched": 5,
+          "close_failures": 0,
+          "hang_result": "render_timeout",
+          "hang_took_s": 2.1,
+          "recovered_after_hang": true,
+          "chrome_processes_after_close": 0
+        }
+      ],
+      "renders_per_s": {
+        "min": 4.64,
+        "median": 4.83,
+        "max": 4.86
+      }
+    }
+  ]
+}

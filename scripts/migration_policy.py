@@ -47,7 +47,7 @@ CORE_TABLES = frozenset(
             "projects", "project_integrations", "crawls", "pages", "core_web_vitals",
             "schema_validations", "backlinks", "crawl_results", "public_audit_results",
             "crawl_events", "workspaces", "workspace_members", "domain_authorizations",
-            "legacy_project_id_map",
+            "legacy_project_id_map", "crawl_schedules",
         )),
         ("semantic_schema", (
             "ff_scores", "eeat_scores", "content_drafts", "semantic_analysis",

@@ -30,6 +30,7 @@ import Button from '@/components/ui/Button'
 import Card from '@/components/ui/Card'
 import Input from '@/components/ui/Input'
 import { cn } from '@/utils/classNames'
+import { SOURCE_PLATFORMS, SOURCE_STATE_LABELS } from '../../utils/sourceHealth'
 
 interface ProjectIntegrationsTabProps {
   projectId: string
@@ -39,23 +40,6 @@ interface ProjectIntegrationsTabProps {
 interface Notice {
   type: 'success' | 'error'
   text: string
-}
-
-const SOURCE_PLATFORMS: string[] = ['gsc', 'ga4', 'yandex']
-
-// Сохранённый ключ не означает доступ: подпись берётся из состояния последней синхронизации (ТЗ §8.1).
-const SOURCE_STATE_LABELS: Record<string, { label: string; tone: 'ok' | 'wait' | 'bad' }> = {
-  not_verified: { label: 'Ключ сохранён, доступ не проверен', tone: 'wait' },
-  not_configured: { label: 'Не подключён', tone: 'wait' },
-  consent_required: { label: 'Нужно согласие', tone: 'bad' },
-  syncing: { label: 'Синхронизация', tone: 'wait' },
-  healthy: { label: 'Данные получены', tone: 'ok' },
-  no_data: { label: 'Нет данных за период', tone: 'wait' },
-  stale: { label: 'Данные устарели', tone: 'bad' },
-  quota_exceeded: { label: 'Превышена квота', tone: 'bad' },
-  forbidden: { label: 'Нет доступа', tone: 'bad' },
-  revoked: { label: 'Доступ отозван', tone: 'bad' },
-  error: { label: 'Ошибка источника', tone: 'bad' },
 }
 
 const SUPPORTED_PLATFORMS: SupportedIntegrationPlatform[] = ['tilda', 'wordpress', 'gsc', 'ga4', 'yandex']

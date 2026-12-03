@@ -121,8 +121,8 @@ const mapWordpressSecretResponse = (item: RawWordpressSecretResponse): Wordpress
   wpConfigLine: item.wpConfigLine ?? item.wp_config_line ?? '',
 })
 
-export const fetchProjectIntegrations = async (projectId: string): Promise<ProjectIntegrationsResponse> => {
-  const response = await api.get<RawIntegrationsResponse>(`/projects/${projectId}/integrations`)
+export const fetchProjectIntegrations = async (projectId: string, signal?: AbortSignal): Promise<ProjectIntegrationsResponse> => {
+  const response = await api.get<RawIntegrationsResponse>(`/projects/${encodeURIComponent(projectId)}/integrations`, signal ? { signal } : undefined)
   return {
     projectId: response.data.project_id,
     items: response.data.items.map(mapIntegrationStatus),

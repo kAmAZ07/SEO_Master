@@ -101,6 +101,12 @@ Seeds (`options.seeds`) попадают в обход с глубиной 0, е
 
 Измерения: `docs/BENCHMARK.md`. Метрики §15.3 (состояние пула и заданий) собираются в `PoolStats`, но в Prometheus не выведены.
 
+## Страницы и доказательства для интерфейса (AL-17)
+
+Страницы полного аудита лежат в `audit_schema.crawl_results.pages` (JSONB) вместе с сырым `html`, `links` и запечатанным `page_evidence_v1`. Внутренний сервис отдаёт их постранично: `GET /audit/{id}/pages?offset&limit&filter` (лимит до 100, лёгкая проекция без html/links/текста) и `GET /audit/{id}/evidence?url=` (снимок и `verified` после `verify_evidence`). Gateway проверяет владельца проекта до чтения доказательства: чужой и несуществующий аудит неотличимы (`404 audit_not_found`). Ответ `GET /api/audit/{uid}` полного аудита больше не содержит html и ссылки страниц: они обрезаются в gateway; публичный режим по-прежнему отдаёт только лёгкие поля.
+
+Ограничение: внутренний `GET /audit/{id}` между сервисами по-прежнему возвращает полный payload (его использует management), поэтому нагрузка на память audit_service для крупных аудитов остаётся; клиентам она не передаётся.
+
 ## Проверки
 
 | Свойство | Тест |
@@ -111,6 +117,8 @@ Seeds (`options.seeds`) попадают в обход с глубиной 0, е
 | Лимит на origin, `Retry-After`, бюджет | `tests/unit/test_audit_rate_limit.py` |
 | Пул браузеров на подменном движке | `tests/unit/test_audit_browser_pool.py` |
 | Корпус бенчмарка и раннер на малом размере | `tests/unit/test_audit_benchmark_corpus.py` |
+| Страницы и доказательства: проекция, фильтры, пагинация, `verified` (PostgreSQL, вручную) | `tests/integration/test_audit_pages_postgres.py` |
+| Gateway: нет html в статусе, владелец до чтения, лимит ≤100 | `tests/unit/test_audit_pages_routes.py` |
 | Расписание на PostgreSQL: миграция, гонка двух реплик, отказы авторизации (вручную, `TEST_PG_ADMIN_URL`) | `tests/integration/test_crawl_schedules_postgres.py` |
 | Heartbeat, возврат в очередь, fencing, дедлайн, гонка TaskCreated (sqlite) | `tests/unit/test_audit_job_recovery.py` |
 | `SKIP LOCKED` между репликами, токен при захвате, отказ воркеру-«зомби», одно событие в outbox, роль только с SELECT/INSERT/UPDATE (PostgreSQL) | `tests/integration/test_audit_job_recovery_postgres.py` |

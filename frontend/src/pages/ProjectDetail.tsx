@@ -6,13 +6,15 @@ import ProjectAuditTab from '../components/projects/ProjectAuditTab'
 import ProjectFFScore from '../components/projects/ProjectFFScore'
 import ProjectIntegrationsTab from '../components/projects/ProjectIntegrationsTab'
 import ProjectOwnership from '../components/projects/ProjectOwnership'
+import SourceHealthPanel from '../components/projects/SourceHealthPanel'
+import ProjectReportsTab from '../components/projects/ProjectReportsTab'
 import Button from '../components/ui/Button'
 import Card from '../components/ui/Card'
 import Loader from '../components/ui/Loader'
 import { cn } from '../utils/classNames'
 import { formatProjectStatus } from '../utils/format'
 
-type ProjectDetailTab = 'overview' | 'audit' | 'integrations'
+type ProjectDetailTab = 'overview' | 'audit' | 'integrations' | 'reports'
 
 const projectTabs: Array<{ id: ProjectDetailTab; label: string; description: string }> = [
   {
@@ -29,6 +31,11 @@ const projectTabs: Array<{ id: ProjectDetailTab; label: string; description: str
     id: 'integrations',
     label: 'Интеграции',
     description: 'Подключение CMS, аналитики и инструментов вебмастера на уровне проекта.',
+  },
+  {
+    id: 'reports',
+    label: 'Отчёты',
+    description: 'Недельные и месячные отчёты с хешем содержимого и CSV.',
   },
 ]
 
@@ -57,7 +64,7 @@ const ProjectDetail = () => {
   const project = currentProject && currentProject.id === id ? currentProject : null
   const claimRejected = (location.state as { claimRejected?: string } | null)?.claimRejected
   const rawTab = searchParams.get('tab')
-  const activeTab: ProjectDetailTab = rawTab === 'integrations' || rawTab === 'audit' ? rawTab : 'overview'
+  const activeTab: ProjectDetailTab = rawTab === 'integrations' || rawTab === 'audit' || rawTab === 'reports' ? rawTab : 'overview'
 
   useEffect(() => {
     if (!id) {
@@ -159,7 +166,7 @@ const ProjectDetail = () => {
       )}
 
       <Card className="overflow-hidden p-0">
-        <div className="grid gap-2 p-2 md:grid-cols-3">
+        <div className="grid gap-2 p-2 md:grid-cols-4">
           {projectTabs.map((tab) => (
             <button
               key={tab.id}
@@ -191,6 +198,8 @@ const ProjectDetail = () => {
           />
 
           <ProjectFFScore score={project.ffScore} />
+
+          <SourceHealthPanel key={`health-${project.id}`} projectId={project.id} />
 
           <Card className="p-6">
             <h2 className="text-xl font-semibold text-gray-900">Детали проекта</h2>
@@ -229,6 +238,8 @@ const ProjectDetail = () => {
       {activeTab === 'integrations' && (
         <ProjectIntegrationsTab projectId={project.id} projectUrl={project.url} />
       )}
+
+      {activeTab === 'reports' && <ProjectReportsTab key={project.id} projectId={project.id} />}
 
       {activeTab === 'audit' && (
         <ProjectAuditTab

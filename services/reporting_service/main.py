@@ -1,5 +1,7 @@
 ﻿import asyncio
+import csv
 import hashlib
+import io
 from datetime import datetime, timezone
 from typing import Any
 from fastapi import FastAPI, HTTPException, Query
@@ -260,6 +262,40 @@ async def _load_report(report_id: str, project_id: str) -> ReportRow:
     if row is None or row.project_id != project_id:
         raise HTTPException(status_code=404, detail="report_not_found")
     return row
+
+
+MAX_LIST = 100
+MAX_ROWS = 5000
+
+
+@app.get("/reporting/reports")
+async def list_reports(project_id: str = Query(min_length=1, max_length=128),
+                       limit: int = Query(default=50, ge=1, le=MAX_LIST)) -> dict:
+    """Метаданные отчётов схемы v1 проекта, новые сверху (AL-17). Содержимое не читается: только поля из JSONB."""
+    columns = (ReportRow.report_id, ReportRow.created_at, ReportRow.data["report_type"].astext,
+               ReportRow.data["data_mode"].astext, ReportRow.data["schema_version"].astext, ReportRow.data["period"])
+    async with get_session() as session:
+        res = await session.execute(
+            select(*columns).where(ReportRow.project_id == project_id, ReportRow.data["schema_version"].astext.is_not(None))
+            .order_by(ReportRow.created_at.desc(), ReportRow.report_id).limit(limit))
+        found = res.all()
+    return {"project_id": project_id, "items": [
+        {"report_id": r[0], "created_at": r[1], "report_type": r[2], "data_mode": r[3], "schema_version": r[4], "period": r[5]}
+        for r in found]}
+
+
+@app.get("/reporting/reports/{report_id}/rows")
+async def get_report_rows(report_id: str, project_id: str = Query(min_length=1, max_length=128),
+                          slice_name: ReportSlice = Query(default=ReportSlice.REPORT, alias="slice")) -> dict:
+    """Строки `report.csv` или `journal.csv` как JSON. Берутся из той же сборки, что и скачиваемый файл."""
+    if slice_name not in _V1_SLICES:
+        raise HTTPException(status_code=422, detail="slice_not_supported")
+    row = await _load_report(report_id, project_id)
+    raw = _v1_file(row.data if isinstance(row.data, dict) else {}, slice_name)
+    table = list(csv.reader(io.StringIO(raw.decode("utf-8"), newline="")))
+    header, body = (table[0], table[1:]) if table else ([], [])
+    return {"report_id": row.report_id, "slice": slice_name.value, "columns": header, "row_count": len(body),
+            "truncated": len(body) > MAX_ROWS, "rows": body[:MAX_ROWS]}
 
 
 @app.get("/reporting/reports/{report_id}")

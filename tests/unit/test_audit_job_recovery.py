@@ -498,14 +498,18 @@ def test_failure_text_is_not_exposed_for_full_jobs(monkeypatch):
     run(scenario())
 
 
+# На Windows монотонные часы грубые: два чтения могут совпасть, и вычитание больших float даёт 112.00000000000006.
+EPS = 1e-6
+
+
 def test_job_budget_for_full_audits_follows_the_configured_deadline(monkeypatch):
     monkeypatch.setattr(technical_audit.settings, "full_audit_deadline_s", 1800.0)
     full = technical_audit._job_budget(public=False)
-    assert 1739.0 < full.remaining() <= 1740.0
+    assert 1739.0 < full.remaining() <= 1740.0 + EPS
     monkeypatch.setattr(technical_audit.settings, "full_audit_deadline_s", 60.0)
     assert technical_audit._job_budget(public=False).remaining() <= 1.0
     public = technical_audit._job_budget(public=True)
-    assert 111.0 < public.remaining() <= 112.0
+    assert 111.0 < public.remaining() <= 112.0 + EPS
 
 
 # --- TaskCreated --------------------------------------------------------------------------------------------------

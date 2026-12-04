@@ -83,6 +83,7 @@
 /tests/unit/test_report_v1.py @sshpv
 /tests/unit/test_report_v1_service.py @sshpv
 /tests/unit/test_reports_routes.py @sshpv
+/tests/unit/test_audit_pages_routes.py @sshpv
 /tests/unit/test_netpolicy.py @sshpv
 /tests/unit/test_project_integrations_service.py @sshpv
 /tests/unit/test_google_auth.py @sshpv
@@ -101,6 +102,8 @@
 /tests/integration/test_migrations_postgres.py @sshpv
 /tests/integration/test_semantic_postgres.py @sshpv
 /tests/integration/test_event_outbox_postgres.py @sshpv
+/tests/integration/test_audit_pages_postgres.py @sshpv
+/tests/integration/test_reporting_reports_postgres.py @sshpv
 
 # Арсений: согласование, CMS и платформа.
 /.github/ @kAmAZ07

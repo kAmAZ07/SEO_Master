@@ -54,12 +54,12 @@
 
 Reporting-сервис: `POST /reporting/reports`, `GET /reporting/reports/{id}`, `GET /reporting/reports/{id}/manifest`, `GET /reporting/export/csv/{id}?slice=report|journal` (и прежние срезы). Везде обязателен `project_id`; отчёт другого проекта и несуществующий дают одинаковый `404 report_not_found`. Срезы `report` и `journal` для отчёта до схемы v1 дают `409 report_schema_unsupported`. Сервис не имеет собственной аутентификации и доступен только из внутренней сети.
 
-API Gateway (`routes/protected/reports_routes.py`): `POST /api/projects/{id}/reports` (право управления, только `weekly` и `monthly`), `GET .../reports/{rid}/manifest`, `GET .../reports/{rid}/csv?slice=report|journal` (чтение). В reporting уходит `project_id` проекта, который разрешил доступ пользователю, а не значение из пути.
+API Gateway (`routes/protected/reports_routes.py`): `POST /api/projects/{id}/reports` (право управления, только `weekly` и `monthly`), `GET .../reports/{rid}/manifest`, `GET .../reports/{rid}/csv?slice=report|journal` (чтение), `GET .../reports` (список v1 проекта, новые сверху, до 100) и `GET .../reports/{rid}/rows?slice=report|journal` (строки как JSON из той же сборки, что и CSV; не более 5000, при превышении `truncated: true`) для экрана отчётов (AL-17). В reporting уходит `project_id` проекта, который разрешил доступ пользователю, а не значение из пути.
 
 ## Что не сделано и ограничения
 
 - Gateway и orchestrator **не собирают** снимки CWV, обходов, задач и журнала из других сервисов: сейчас их передаёт вызывающий в `inputs`. Подключение к данным management и audit остаётся отдельной работой, как и плановый запуск по расписанию.
-- Экран отчётов и кнопка скачивания в интерфейсе не сделаны (AL-17); есть только API.
+- Экран отчётов (вкладка «Отчёты» проекта) показывает список, манифест, строки и скачивание CSV. В режиме `sample` экран создаёт отчёт без `sample_data`: источники остаются `unavailable`, значения не придумываются. Описание экрана: [FRONTEND.md](FRONTEND.md).
 - Строки GSC это ограниченная детализация (до 500 строк), группы запросов считаются по ним и показывают долю покрытия.
 - Органическая выручка и органические сессии GA4 не определяются: фильтр канала не применяется. Атрибуцию задаёт пользователь.
 - Реальные ответы Google проверены на подменённом клиенте, не на живом доступе.

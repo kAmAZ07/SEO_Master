@@ -7,6 +7,7 @@ import type { AuditCriterion, AuditFinding } from '../types/audit'
 import { describeAuditScore, hasAuditResults } from '../utils/auditStatus'
 import { serializeAuditCsv } from '../utils/auditCsv'
 import AuditStatePanel from '../components/audit/AuditStatePanel'
+import PageEvidencePanel from '../components/audit/PageEvidencePanel'
 import Card from '../components/ui/Card'
 import Loader from '../components/ui/Loader'
 
@@ -379,6 +380,8 @@ const ProjectAuditReport = () => {
               </p>
             )}
           </Card>
+
+          <PageEvidencePanel key={audit.uid} auditUid={audit.uid} />
         </>
       )}
     </div>

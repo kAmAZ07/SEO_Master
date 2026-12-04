@@ -1,6 +1,6 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -51,6 +51,17 @@ def _audit_progress(status_value: str) -> int:
     return 0
 
 
+# Поля страницы, которые получает клиент. Сырой HTML, ссылки и снимок доказательства в статус не входят:
+# для 1000 страниц это десятки мегабайт. Доказательства читаются отдельно и постранично (AL-17).
+_PAGE_FIELDS = ("url", "final_url", "status_code", "title", "description", "h1", "error")
+
+
+def _light_pages(pages: Any) -> list:
+    if not isinstance(pages, list):
+        return []
+    return [{key: page[key] for key in _PAGE_FIELDS if key in page} for page in pages if isinstance(page, dict)]
+
+
 def _audit_status_response(result: Dict[str, Any]) -> Dict[str, Any]:
     status_value = str(result.get("status") or "unknown")
     all_findings = result.get("findings", [])
@@ -72,7 +83,7 @@ def _audit_status_response(result: Dict[str, Any]) -> Dict[str, Any]:
             "findings": top_findings,
             "top_findings": top_findings,
             "findings_count": len(all_findings) if isinstance(all_findings, list) else 0,
-            "pages": result.get("pages", []),
+            "pages": _light_pages(result.get("pages", [])),
             "root_url": result.get("root_url"),
         },
         "created_at": result.get("created_at"),
@@ -165,3 +176,47 @@ async def get_audit_history(
         project_ids = _project_ids(_get_owned_projects(current_user, db))
 
     return _collect_recent_audits(db, project_ids, limit=50)
+
+
+async def _authorize_audit(uid: str, current_user: User, db: Session) -> None:
+    """Владелец проекта аудита. Чужой и несуществующий аудит неотличимы: 404 `audit_not_found`."""
+    header = (await _proxy_service(settings.AUDIT_SERVICE_URL, "GET", f"/audit/{uid}/pages",
+                                   params={"limit": 1}, timeout=10.0)).json()
+    project_id = str(header.get("project_id") or "")
+    if not project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audit_not_found")
+    _get_owned_project(project_id, current_user, db, not_found_detail="audit_not_found")
+
+
+@router.get("/audit/{uid}/pages")
+@handle_project_errors
+async def get_audit_pages(
+    uid: str,
+    offset: int = Query(0, ge=0, le=1_000_000),
+    limit: int = Query(50, ge=1, le=100),
+    page_filter: Literal["all", "error", "no_evidence", "with_evidence"] = Query("all", alias="filter"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    response = await _proxy_service(settings.AUDIT_SERVICE_URL, "GET", f"/audit/{uid}/pages",
+                                    params={"offset": offset, "limit": limit, "filter": page_filter}, timeout=15.0)
+    result = response.json()
+    project_id = str(result.get("project_id") or "")
+    if not project_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audit_not_found")
+    _get_owned_project(project_id, current_user, db, not_found_detail="audit_not_found")
+    return result
+
+
+@router.get("/audit/{uid}/evidence")
+@handle_project_errors
+async def get_audit_page_evidence(
+    uid: str,
+    url: str = Query(min_length=1, max_length=2048),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    await _authorize_audit(uid, current_user, db)
+    response = await _proxy_service(settings.AUDIT_SERVICE_URL, "GET", f"/audit/{uid}/evidence",
+                                    params={"url": url}, timeout=15.0)
+    return response.json()

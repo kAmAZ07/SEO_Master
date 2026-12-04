@@ -1,4 +1,4 @@
-"""Отчёты weekly и monthly (AL-15, ТЗ §14.1): запуск, манифест и скачивание CSV.
+"""Отчёты weekly и monthly (AL-15, AL-17, ТЗ §14.1): запуск, список, манифест, строки и скачивание CSV.
 
 Доступ определяется членством пользователя в проекте. Чужой проект и несуществующий дают одинаковый 404.
 Reporting-сервис получает `project_id` и выдаёт только отчёты этого проекта.
@@ -68,6 +68,39 @@ async def create_report(
     response = await _proxy_service(
         settings.REPORTING_SERVICE_URL, "POST", "/reporting/reports",
         payload=_payload(str(project.id), project.url, body), timeout=60.0,
+    )
+    return response.json()
+
+
+@router.get("/projects/{project_id}/reports")
+@handle_project_errors
+async def list_reports(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(project_id, current_user, db)
+    response = await _proxy_service(
+        settings.REPORTING_SERVICE_URL, "GET", "/reporting/reports",
+        params={"project_id": str(project.id), "limit": limit}, timeout=15.0,
+    )
+    return response.json()
+
+
+@router.get("/projects/{project_id}/reports/{report_id}/rows")
+@handle_project_errors
+async def get_report_rows(
+    project_id: str,
+    report_id: str,
+    slice_name: Literal["report", "journal"] = Query(default="report", alias="slice"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = _get_owned_project(project_id, current_user, db)
+    response = await _proxy_service(
+        settings.REPORTING_SERVICE_URL, "GET", f"/reporting/reports/{report_id}/rows",
+        params={"project_id": str(project.id), "slice": slice_name}, timeout=20.0,
     )
     return response.json()
 

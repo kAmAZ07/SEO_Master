@@ -15,9 +15,45 @@ from shared.recovery_archive import (
 
 NOW = datetime(2026, 12, 13, tzinfo=timezone.utc)
 DAY = timedelta(days=1)
-DATA = (f"COPY public.alembic_version (version_num) FROM stdin;\n{CORE_HEAD}\n\\.\n"
+HEADER = b"--\n-- PostgreSQL database dump\n--\n\n"
+FOOTER = b"--\n-- PostgreSQL database dump complete\n--\n\n"
+BODY = (f"COPY public.alembic_version (version_num) FROM stdin;\n{CORE_HEAD}\n\\.\n"
         f"COPY public.management_alembic_version (version_num) FROM stdin;\n{MANAGEMENT_HEAD}\n\\.\n"
-        "-- PostgreSQL fixture including private evidence").encode()
+        "-- PostgreSQL fixture including private evidence\n\n").encode()
+DATA = HEADER + BODY + FOOTER
+GUARDED = HEADER + b"\\restrict Key123\n\n" + BODY + FOOTER + b"\\unrestrict Key123\n\n"
+
+
+@pytest.mark.parametrize("data", [
+    BODY + FOOTER, HEADER + BODY, DATA + b"SELECT 1;\n",
+    GUARDED.split(b"\\unrestrict")[0], GUARDED.replace(b"unrestrict Key123", b"unrestrict Key124"),
+    GUARDED.replace(b"\\restrict Key123\n\n", b""),
+], ids=["no-header", "truncated", "trailing-sql", "no-unrestrict", "wrong-key", "no-restrict"])
+def test_incomplete_dump_with_both_schema_stamps_cannot_be_sealed(data):
+    with pytest.raises(ArchiveError, match="dump_incomplete"):
+        seal_archive(data, snapshot=NOW, key_id="v1", key=Fernet.generate_key())
+
+
+@pytest.mark.parametrize("data", [DATA, GUARDED, GUARDED.replace(b"\n", b"\r\n")])
+def test_complete_pg_dump_roundtrip_preserves_bytes(data):
+    key = Fernet.generate_key()
+    archive = seal_archive(data, snapshot=NOW, key_id="v1", key=key)
+    assert open_archive(archive, expected_sha256=sha256(archive).hexdigest(), keys={"v1": key}).data == data
+
+
+def test_legacy_authenticated_but_truncated_archive_never_writes_sql(tmp_path, monkeypatch, capsys):
+    key = Fernet.generate_key()
+    data = HEADER + BODY
+    header = "|".join(("seo-postgres-v1", "v1", NOW.isoformat(), CORE_HEAD, MANAGEMENT_HEAD,
+                       str(len(data)), sha256(data).hexdigest()))
+    archive = b"v1\n" + Fernet(key).encrypt(header.encode() + b"\n" + data)
+    source, output = tmp_path / "legacy.enc", tmp_path / "restored.sql"
+    source.write_bytes(archive)
+    monkeypatch.setenv("SEO_RECOVERY_KEY", key.decode())
+    assert main(["unseal", str(source), "--key-id", "v1", "--sha256", sha256(archive).hexdigest(),
+                 "--output", str(output)]) == 2
+    assert capsys.readouterr().out.strip() == "dump_incomplete"
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("data", [b"incomplete", DATA + DATA, DATA.replace(CORE_HEAD.encode(), b"old"),

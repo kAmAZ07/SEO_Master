@@ -21,6 +21,10 @@ interface SM_V2_Target_Store extends SM_V2_Store {
     public function assert_target_url(int $entity_id, string $url): void;
 }
 
+interface SM_V2_Link_Store extends SM_V2_Target_Store {
+    public function link_dry_run(int $entity_id, string $anchor, string $destination_url): array;
+}
+
 interface SM_V2_Heading_Store extends SM_V2_Target_Store {
     public function heading_snapshot(int $entity_id): array;
     public function heading_dry_run(int $entity_id, string $before_sha256, string $replacement): array;
@@ -42,6 +46,7 @@ final class SM_V2_Service {
             '/seo-master/v2/target-bound/apply', '/seo-master/v2/target-bound/dry-run',
             '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run',
             '/seo-master/v2/target-bound/heading-snapshot', '/seo-master/v2/target-bound/heading-dry-run',
+            '/seo-master/v2/target-bound/link-dry-run',
         ], true)) { throw new SM_V2_Error('invalid_route', 400); }
         if (strlen($body) > 16384) { throw new SM_V2_Error('request_too_large', 413); }
         $is_command = in_array($route, ['/seo-master/v2/dry-run', '/seo-master/v2/apply', '/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run', '/seo-master/v2/target-bound/apply', '/seo-master/v2/target-bound/dry-run', '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run'], true);
@@ -84,6 +89,9 @@ final class SM_V2_Service {
                 $snapshot = $this->store->snapshot($payload['entity_id']);
                 return ['snapshot' => $snapshot, 'digest' => sm_v2_digest($snapshot)];
             });
+        }
+        if ($route === '/seo-master/v2/target-bound/link-dry-run') {
+            return $this->inspect_link($payload);
         }
         if (in_array($route, ['/seo-master/v2/target-bound/heading-snapshot', '/seo-master/v2/target-bound/heading-dry-run'], true)) {
             return $this->inspect_heading($payload, $route === '/seo-master/v2/target-bound/heading-dry-run');
@@ -174,6 +182,34 @@ final class SM_V2_Service {
             return $receipt;
         });
     }
+    private function inspect_link(array $payload): array {
+        sm_v2_keys($payload, ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge',
+                             'destination_id', 'destination_url', 'anchor']);
+        if (!is_int($payload['destination_id']) || $payload['destination_id'] < 1 || $payload['destination_id'] > 2147483647 ||
+            $payload['destination_id'] === $payload['entity_id'] || $payload['target_url'] === $payload['destination_url'] ||
+            !is_string($payload['challenge']) || preg_match('/\A[0-9a-f]{64}\z/D', $payload['challenge']) !== 1) {
+            throw new SM_V2_Error('invalid_schema', 400);
+        }
+        sm_v2_text($payload['anchor'], 400);
+        foreach (['target_url', 'destination_url'] as $key) {
+            if (!is_string($payload[$key]) || strlen($payload[$key]) > 2048) { throw new SM_V2_Error('invalid_schema', 400); }
+        }
+        if (!$this->store instanceof SM_V2_Link_Store) { throw new SM_V2_Error('unsupported_managed_link', 422); }
+        return $this->transaction(function () use ($payload): array {
+            $targets = [$payload['entity_id'] => $payload['target_url'], $payload['destination_id'] => $payload['destination_url']];
+            ksort($targets, SORT_NUMERIC);
+            foreach ($targets as $id => $url) {
+                $this->store->snapshot($id);
+                $this->store->assert_target_url($id, $url);
+            }
+            $response = $payload + [
+                'protocol' => 'seo-master/v2', 'kind' => 'link_dry_run_v1', 'key_id' => $this->config->key_id(),
+            ] + $this->store->link_dry_run($payload['entity_id'], $payload['anchor'], $payload['destination_url']);
+            $response['signature'] = $this->config->sign_receipt($response);
+            return $response;
+        });
+    }
+
     private function inspect_heading(array $payload, bool $dry_run): array {
         $keys = ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge'];
         sm_v2_keys($payload, $dry_run ? [...$keys, 'before_sha256', 'replacement'] : $keys);

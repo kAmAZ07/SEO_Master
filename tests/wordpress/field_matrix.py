@@ -112,6 +112,46 @@ async def run_heading_contract(wp: NativeWordPress, target: WordPressV2, backend
         await reject({**payload, "target_url": "http://wordpress.test/other/"}, "target_url_conflict")
         await reject({**payload, "project_id": str(uuid4())}, "scope_mismatch")
         await reject({**payload, "site_id": str(uuid4())}, "scope_mismatch")
+        destination = int(wp.php("echo wp_insert_post(['post_type'=>'post','post_status'=>'publish',"
+                                 "'post_name'=>'link-destination','post_title'=>'Destination']);"))
+        destination_url = wp.php(f"echo get_permalink({destination});")
+        link_route = "/seo-master/v2/target-bound/link-dry-run"
+        link_payload = {**payload, "destination_id": destination, "destination_url": destination_url,
+                        "anchor": "Цена & «качество»"}
+        block = ('<!-- wp:paragraph {"className":"seo-master-managed-link"} -->\n'
+                 '<p class="seo-master-managed-link">Цена &amp; «качество»</p>\n<!-- /wp:paragraph -->')
+        source = content + "\n" + block
+        wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(source) + "]));")
+        link = await target.link_dry_run(entity, url, destination, destination_url, link_payload["anchor"])
+        rendered = f'<a href="{destination_url}">Цена &amp; «качество»</a>'
+        candidate = content + "\n" + block.replace("Цена &amp; «качество»", rendered)
+        assert link.post_content_sha256 == sha256(source.encode()).hexdigest()
+        assert link.expected_post_content_sha256 == sha256(candidate.encode()).hexdigest()
+        assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == source
+        await reject({**link_payload, "destination_id": entity}, "invalid_schema", link_route)
+        await reject({**link_payload, "anchor": "Другой текст"}, "unsupported_managed_link", link_route)
+        await reject({**link_payload, "destination_url": "https://other.invalid/"}, "target_url_conflict", link_route)
+        wp.php(f"wp_update_post(['ID'=>{destination},'post_status'=>'draft']);")
+        await reject(link_payload, "target_not_found", link_route)
+        wp.php(f"wp_update_post(['ID'=>{destination},'post_status'=>'publish']);")
+        replay = await target.call(link_route, link_payload)
+        with patch.object(target, "call", return_value=replay):
+            try:
+                await target.link_dry_run(entity, url, destination, destination_url, link_payload["anchor"])
+            except ExecutionError as exc:
+                assert str(exc) == "cms_link_dry_run_invalid"
+            else:
+                raise AssertionError("Replayed link preview was accepted")
+        # Install the independently calculated candidate as a fixture, not a Gateway write.
+        original_page = await reader.read(url)
+        assert original_page.facts is not None and destination_url not in original_page.facts.links
+        for invalid_link in (candidate, source + "\n" + block, content):
+            wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(invalid_link) + "]));")
+            if invalid_link == candidate:
+                page = await reader.read(url)
+                assert page.facts is not None and page.facts.links.count(destination_url) == 1
+            await reject(link_payload, "unsupported_managed_link", link_route)
+        print("PASS signed internal link preview: exact candidate, unchanged source, replay and ambiguous target denials")
         for case, invalid in {
             "duplicate": heading + "\n" + heading,
             "nested": '<!-- wp:group --><div class="wp-block-group">' + heading + '</div><!-- /wp:group -->',
@@ -129,12 +169,13 @@ async def run_heading_contract(wp: NativeWordPress, target: WordPressV2, backend
                 await reject(payload, "unsupported_managed_heading")
             except AssertionError as exc:
                 raise AssertionError(f"Managed heading denial failed for {case}") from exc
-        wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(heading) + "]));")
+        wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(source) + "]));")
         # A separate request loads this fixture hook inside the WordPress process.
         wp.php("file_put_contents(WPMU_PLUGIN_DIR.'/fixture-heading-theme.php', "
                "'<?php add_filter(\"stylesheet\", static fn() => \"unknown-theme\");');")
         try:
             await reject(payload, "unsupported_managed_heading")
+            await reject(link_payload, "unsupported_managed_link", link_route)
         finally:
             wp.php("unlink(WPMU_PLUGIN_DIR.'/fixture-heading-theme.php');")
         assert wp.php(ledger_count) == original_operations

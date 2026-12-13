@@ -27,7 +27,7 @@ function seo_master_register_routes() {
     foreach (array(
         'challenge', 'snapshot', 'dry-run', 'apply', 'rollback', 'rollback/dry-run',
         'target-bound/apply', 'target-bound/dry-run', 'target-bound/rollback', 'target-bound/rollback/dry-run',
-        'target-bound/heading-snapshot', 'target-bound/heading-dry-run',
+        'target-bound/heading-snapshot', 'target-bound/heading-dry-run', 'target-bound/link-dry-run',
     ) as $route) {
         register_rest_route('seo-master/v2', '/' . $route, array('methods' => 'POST', 'callback' => 'seo_master_v2_request', 'permission_callback' => 'seo_master_v2_permission'));
     }

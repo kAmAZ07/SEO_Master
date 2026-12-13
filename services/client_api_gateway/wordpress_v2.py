@@ -49,6 +49,11 @@ class HeadingDryRun(NamedTuple):
     after: HeadingSnapshot
 
 
+class LinkDryRun(NamedTuple):
+    post_content_sha256: str
+    expected_post_content_sha256: str
+
+
 class WordPressV2:
     def __init__(self, project_id: str, binding: WordPressBinding, secret: str, receipt_secret: str, *, http: CMSHttpClient | None = None):
         if (any(re.fullmatch(r"[0-9a-f]{64,128}", value) is None or len(set(value)) < 8 for value in (secret, receipt_secret))
@@ -108,6 +113,30 @@ class WordPressV2:
         if result.get("digest") != digest(before):
             raise ExecutionError("cms_snapshot_digest_invalid")
         return before
+
+    async def link_dry_run(self, entity_id: int, target_url: str, destination_id: int,
+                           destination_url: str, anchor: str) -> LinkDryRun:
+        scope = parse_scope(self.binding.base_url)
+        if (any(not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 2147483647
+                for value in (entity_id, destination_id))
+                or entity_id == destination_id or target_url == destination_url
+                or not scope.contains(target_url) or not scope.contains(destination_url)
+                or not 3 <= len(anchor) <= 100 or anchor != anchor.strip()
+                or re.search(r"[<>\x00-\x1f\x7f]", anchor)):
+            raise ExecutionError("managed_cms_target_required")
+        payload = {"project_id": self.project_id, "site_id": self.binding.site_id, "entity_id": entity_id,
+                   "target_url": target_url, "destination_id": destination_id, "destination_url": destination_url,
+                   "anchor": anchor, "challenge": secrets.token_hex(32)}
+        result = await self.call("/seo-master/v2/target-bound/link-dry-run", payload)
+        expected = {**payload, "protocol": "seo-master/v2", "kind": "link_dry_run_v1", "key_id": self.binding.key_id}
+        before, after = result.get("post_content_sha256"), result.get("expected_post_content_sha256")
+        if (set(result) != {*expected, "signature", "post_content_sha256", "expected_post_content_sha256"}
+                or any(type(result[key]) is not type(value) or result[key] != value for key, value in expected.items())
+                or not isinstance(before, str) or not isinstance(after, str) or before == after
+                or not re.fullmatch(r"[a-f0-9]{64}", before) or not re.fullmatch(r"[a-f0-9]{64}", after)):
+            raise ExecutionError("cms_link_dry_run_invalid")
+        verify_signed(result, self.receipt_secret)
+        return LinkDryRun(before, after)
 
     async def heading_snapshot(self, entity_id: int, target_url: str) -> HeadingSnapshot:
         before, _ = await self._request_heading_view(entity_id, target_url)

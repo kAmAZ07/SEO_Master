@@ -44,7 +44,7 @@ function seo_master_v2_config() {
         seo_master_get_env_value(array('SEO_MASTER_KEY_ID')), seo_master_get_env_value(array('SEO_MASTER_HMAC_SECRET')),
         seo_master_get_env_value(array('SEO_MASTER_RECEIPT_SECRET')),
         seo_master_get_env_value(array('SEO_MASTER_TRUSTED_GATEWAY')) === '1',
-        !seo_master_has_supported_seo_plugin(), seo_master_rank_math_ready()
+        !seo_master_has_supported_seo_plugin(), seo_master_rank_math_ready(), seo_master_has_rank_math()
     );
 }
 function seo_master_v2_store() {

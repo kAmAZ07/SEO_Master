@@ -195,7 +195,7 @@ def evaluate_public(record: dict[str, Any], observation: PublicObservation,
     field = version.get("operation_type")
     if field in {"h1", "internal_link"}:
         rollback = record.get("operation_type") == "rollback"
-        if not baseline or not block_matches(version, baseline.facts, original=True):
+        if not baseline or not baseline.facts or not block_matches(version, baseline.facts, original=True):
             return VerificationResult(observation=observation, error_code="baseline_required")
         change = version["changes"][0]
         expected_checks = version["expected_checks"]
@@ -203,7 +203,8 @@ def evaluate_public(record: dict[str, Any], observation: PublicObservation,
                 or not any(p["kind"] == "field_equals_after" and p["path"] == change["path"]
                            and p["sha256"] == hashlib.sha256(change["after"].encode()).hexdigest() for p in expected_checks)):
             return VerificationResult(observation=observation, error_code="unsupported_predicate")
-        matches = block_matches(version, facts, original=rollback)
+        matches = (block_matches(version, facts, original=rollback)
+                   and facts.titles == baseline.facts.titles and facts.descriptions == baseline.facts.descriptions)
         checks.append(FieldCheck(field=field, matches=matches, reason="equal" if matches else "different"))
         return VerificationResult(observation=observation, checks=tuple(checks),
                                   error_code=None if matches else "predicate_mismatch")

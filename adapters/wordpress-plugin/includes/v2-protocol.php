@@ -32,7 +32,8 @@ final class SM_V2_Config {
     public function __construct(
         private string $project, private string $site, private string $key_id,
         private string $secret, private string $receipt_secret, private bool $trusted_gateway,
-        private bool $allow_jsonld = true, private bool $rank_math_ready = true
+        private bool $allow_jsonld = true, private bool $rank_math_ready = true,
+        private bool $heading_requires_description = false
     ) {
         if (!sm_v2_uuid($project) || !sm_v2_uuid($site) ||
             preg_match('/\A[A-Za-z0-9_-]{1,64}\z/D', $key_id) !== 1 ||
@@ -50,6 +51,7 @@ final class SM_V2_Config {
     public function can_publish(): bool { return $this->trusted_gateway; }
     public function can_write_jsonld(): bool { return $this->allow_jsonld; }
     public function rank_math_ready(): bool { return $this->rank_math_ready; }
+    public function heading_requires_description(): bool { return $this->heading_requires_description; }
     public function verify(string $message, string $signature): bool {
         return hash_equals(hash_hmac('sha256', $message, $this->secret), $signature);
     }

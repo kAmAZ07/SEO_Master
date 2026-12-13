@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import Awaitable
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,11 @@ import httpcore
 
 from services.client_api_gateway.public_verifier import PublicPageReader
 from services.client_api_gateway.wordpress_v2 import WordPressV2
-from services.semantic_service.proposals.model import ExternalEntity
+from services.semantic_service.proposals.builder import ChangeSpec, build_version
+from services.semantic_service.proposals.model import BlockPreview, ChangeMode, ExternalEntity, OperationType, canonical_json
+from shared.hitl_verification import block_matches
 from shared.cms_http import CMSHttpClient
-from shared.hitl_execution import ExecutionError, ExecutionRequest, WordPressBinding, bind_proposal_hash, make_command
+from shared.hitl_execution import BlockInspection, ExecutionError, ExecutionRequest, WordPressBinding, bind_proposal_hash, make_command
 from shared.hitl_rollback import bind_rollback_hash, make_rollback_command
 from shared.netpolicy import NetPolicy, SafeHttpClient
 from shared.plugin_package import sha256
@@ -151,6 +154,86 @@ async def assert_rejected(call: Awaitable[object], error: str) -> None:
         raise AssertionError(f'Expected CMS error {error}')
 
 
+async def restore(target: WordPressV2, document: dict[str, Any], record: dict[str, Any], receipt: dict[str, Any]) -> None:
+    binding, url = target.binding, document['target']['url']
+    before, after = record['before'], record['after']
+    intent = {'project_id': PROJECT_ID, 'operation_id': str(uuid4()), 'task_id': TASK_ID,
+        'recommendation_version_id': document['version_id'], 'approval_id': record['approval_id'],
+        'reason': 'Restore original SEO output', 'expected_current': after, 'restore_before': before,
+        'original_binding': binding.model_dump(), 'original_operation_id': record['operation_id'],
+        'original_receipt_id': receipt['receipt_id'], 'original_request_hash': receipt['request_hash'],
+        'original_proposal_hash': receipt['proposal_hash']}
+    rollback, restored = make_rollback_command(intent, binding, after)
+    rollback.update(target_url=url, authorization_deadline=int(time.time()) + 60)
+    bind_rollback_hash(rollback)
+    reverse = {**intent, 'operation_type': 'rollback', 'command': rollback, 'before': after, 'after': restored}
+    await target.dry_run(reverse)
+    assert await target.preflight(document, reverse_link=True) == after
+    reversed_receipt = await target.apply(reverse)
+    assert await target.status(reverse) == reversed_receipt
+    assert await target.preflight(document) == before
+
+
+async def block_matrix(wp: NativeWordPress, target: WordPressV2, reader: PublicPageReader, rank_math: bool) -> None:
+    destination = int(wp.php("echo wp_insert_post(['post_type'=>'post','post_status'=>'publish',"
+                             "'post_name'=>'matrix-boots','post_title'=>'Winter boots']);"))
+    href = wp.php(f'echo get_permalink({destination});')
+    for field, fixed_description in (('h1', False), ('h1', True), ('internal_link', True)):
+        link = field == 'internal_link'
+        original = ('<!-- wp:paragraph {"className":"seo-master-managed-link"} -->\n'
+                    '<p class="seo-master-managed-link">Winter boots</p>\n<!-- /wp:paragraph -->' if link else
+                    '<!-- wp:heading {"level":1,"className":"seo-master-managed-h1"} -->\n'
+                    '<h1 class="wp-block-heading seo-master-managed-h1">Boot catalog</h1>\n<!-- /wp:heading -->')
+        entity = int(wp.php('echo wp_insert_post(wp_slash(' + php_value({'post_type': 'page', 'post_status': 'publish',
+            'post_name': 'matrix-' + field + ('-fixed' if fixed_description else '-auto'),
+            'post_title': 'Unchanged heading', 'post_content': original}) + '));'))
+        if fixed_description:
+            wp.php(f"update_post_meta({entity}, '_seo_master_meta_description', 'Fixed catalog description');")
+        url = wp.php(f'echo get_permalink({entity});')
+        check = BlockInspection(project_id=PROJECT_ID, target_url=url, entity_kind='page', entity_id=entity,
+            field=field, text='Winter boots' if link else 'Winter boot catalog',
+            destination_id=destination if link else None, destination_url=href if link else None)
+        denial = 'cms_request_rejected:422:heading_description_required'
+        if rank_math and not link and not fixed_description:
+            await assert_rejected(target.inspect_block(check), denial)
+            assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == original
+            continue
+        preview = await target.inspect_block(check)
+        value = canonical_json({'anchor': check.text, 'position': 'body', 'target_url': href}) if link else check.text
+        spec = ChangeSpec('body.internal_link:1' if link else 'body.h1', ChangeMode.SET, preview.pop('before'), value)
+        external = ExternalEntity(kind='page', id=str(entity))
+        _, _, fixture = management_proposal_fixture(entity=external, target_url=url)
+        version = build_version(project_id=PROJECT_ID, task_id=TASK_ID, target_url=url, entity=external,
+            evidence=list(fixture.evidence), operation=OperationType(field), specs=[spec], now=datetime.now(timezone.utc),
+            new_id=lambda: str(uuid4()), prompt_version=None,
+            block_preview=BlockPreview(destination_id=check.destination_id, **preview))
+        document = version.model_dump(mode='json')
+        initial = (await reader.read_version(document)).facts
+        assert initial is not None and block_matches(document, initial, original=True)
+        record = forward_record(document, target.binding, await target.preflight(document), {field: value})
+        if rank_math and not link:
+            wp.php(f"delete_post_meta({entity}, '_seo_master_meta_description');")
+            await assert_rejected(target.dry_run(record), denial)
+            await assert_rejected(target.apply(record), denial)
+            await assert_rejected(target.status(record), 'cms_operation_not_found')
+            assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == original
+            wp.php(f"update_post_meta({entity}, '_seo_master_meta_description', 'Fixed catalog description');")
+        await target.dry_run(record)
+        receipt = await target.apply(record)
+        assert await target.status(record) == receipt
+        observed = (await reader.read_version(document)).facts
+        assert observed is not None and block_matches(document, observed, original=False)
+        assert observed.titles == initial.titles and observed.descriptions == initial.descriptions
+        if fixed_description:
+            assert observed.descriptions == initial.descriptions == ('Fixed catalog description',)
+        await restore(target, document, record, receipt)
+        reverted = (await reader.read_version(document)).facts
+        assert reverted is not None and block_matches(document, reverted, original=True)
+        assert reverted.titles == initial.titles and reverted.descriptions == initial.descriptions
+        assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == original
+        assert wp.php(f"echo get_post_field('post_title',{entity},'raw');") == 'Unchanged heading'
+
+
 async def matrix(wp: NativeWordPress, plugin: Plugin) -> None:
     binding = WordPressBinding(base_url='http://wordpress.test', site_id=wp.site_id, key_id='fixture')
     policy = NetPolicy(allow_private_hosts=frozenset({'wordpress.test'}))
@@ -215,26 +298,13 @@ async def matrix(wp: NativeWordPress, plugin: Plugin) -> None:
             assert await target.status(record) == receipt
             assert await target.apply(record) == receipt
 
-        intent = {'project_id': PROJECT_ID, 'operation_id': str(uuid4()), 'task_id': TASK_ID,
-            'recommendation_version_id': version.version_id, 'approval_id': record['approval_id'],
-            'reason': 'Restore original SEO output', 'expected_current': after, 'restore_before': before,
-            'original_binding': binding.model_dump(), 'original_operation_id': record['operation_id'],
-            'original_receipt_id': receipt['receipt_id'], 'original_request_hash': receipt['request_hash'],
-            'original_proposal_hash': receipt['proposal_hash']}
-        rollback, restored = make_rollback_command(intent, binding, after)
-        rollback.update(target_url=url, authorization_deadline=int(time.time()) + 60)
-        bind_rollback_hash(rollback)
-        reverse = {**intent, 'operation_type': 'rollback', 'command': rollback, 'before': after, 'after': restored}
-        await target.dry_run(reverse)
-        assert await target.preflight(document) == after
-        reversed_receipt = await target.apply(reverse)
-        assert await target.status(reverse) == reversed_receipt
-        assert await target.preflight(document) == before
+        await restore(target, document, record, receipt)
         if rank_math:
             wp.php("add_option('rank_math_registration_skip', true);")
         assert (await reader.read(url)).facts == initial_public.facts
         untouched = json.loads(wp.php(f'$p=get_post({entity}); echo json_encode([$p->post_title,$p->post_content]);'))
         assert untouched == ['Original heading', 'Original body']
+    await block_matrix(wp, target, reader, rank_math)
 
 
 def main() -> None:
@@ -256,7 +326,7 @@ def main() -> None:
                                          "get_stylesheet(), wp_get_theme()->get('Version'), $wpdb->get_var('SELECT VERSION()')]);"))
             print('WordPress, PHP, theme, theme version, MariaDB:', *versions, flush=True)
             asyncio.run(matrix(wp, plugin))
-            print(f'PASS {plugin.slug} {plugin.version}: post/page title, description, exact rollback and JSON-LD denial.')
+            print(f'PASS {plugin.slug} {plugin.version}: post/page title, description, page H1 and link, exact rollback and JSON-LD denial.')
 
 
 if __name__ == '__main__':

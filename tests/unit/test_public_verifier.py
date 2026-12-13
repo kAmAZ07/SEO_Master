@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from services.client_api_gateway.public_verifier import PublicHTML, PublicPageReader, PublicReadError, evaluate_public
-from shared.hitl_verification import PublicObservation, block_matches
+from shared.hitl_verification import BlockFacts, PublicObservation, block_matches
 from shared.netpolicy import FetchResult, NetPolicy, SafeHttpClient
 
 URL = "https://example.com/page"
@@ -70,6 +70,24 @@ def observation(html):
     body = html.encode()
     return PublicObservation(url=URL, final_url=URL, observed_at=NOW, status=200, headers={"content-type": "text/html"},
         body_sha256=hashlib.sha256(body).hexdigest(), facts=PublicHTML().facts(html))
+
+
+@pytest.mark.parametrize("field", ["titles", "descriptions"])
+def test_heading_must_not_verify_an_unapproved_public_metadata_change(field):
+    page = observation("<head><title>Catalog</title></head>")
+    initial = BlockFacts(titles=("Catalog",), descriptions=("Boot catalog",), h1=("Boot catalog",),
+                         links=(), jsonld=(), managed_field="h1", managed_text="Boot catalog", managed_href=None)
+    expected = "Winter boot catalog"
+    after = initial.model_copy(update={"h1": (expected,), "managed_text": expected})
+    baseline = page.model_copy(update={"facts": initial})
+    version = {"operation_type": "h1", "target": {"url": URL}, "changes": [
+        {"path": "body.h1", "mode": "set", "cms_field": "h1", "before": "Boot catalog", "after": expected}],
+        "expected_checks": [{"kind": "target_http_ok", "url": URL},
+            {"kind": "field_equals_after", "path": "body.h1", "sha256": hashlib.sha256(expected.encode()).hexdigest()}]}
+    record = {"version": version}
+    assert evaluate_public(record, page.model_copy(update={"facts": after}), baseline).matches
+    drift = after.model_copy(update={field: (expected,)})
+    assert not evaluate_public(record, page.model_copy(update={"facts": drift}), baseline).matches
 
 
 def record(field="title", before="Old", after="Новый & 'кавычки'"):

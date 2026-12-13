@@ -112,6 +112,10 @@ Management берёт URL из задачи, а исходные значени�
 
 После просмотра версии, явного одобрения и отдельной команды применения Gateway проверяет исходную публичную страницу. Команда `set_block` допускает один блок. Изменение сверяет хеш полного `post_content` под блокировкой и сохраняет квитанцию в той же транзакции. Изменение соседнего текста блокирует и применение, и откат. При откате восстанавливаются исходные байты, затем выполняется новая анонимная проверка. Для ссылки должны совпасть помеченный абзац, текст и адрес, а число ссылок на назначение должно измениться с нуля до одной и вернуться к нулю.
 
+### Заголовок и автоматическое описание
+
+Rank Math может использовать первый H1 для формирования description. При активном Rank Math для управляемой замены H1 требуется валидное явное описание `_seo_master_meta_description`. Проверка выполняется по заблокированному снимку при предпросмотре и перед первой записью. Если описания нет, вернётся `heading_description_required` (422). Изменение остаётся ручным до отдельного согласования description. Чтение снимка и восстановление прежней версии остаются доступны. Для любого изменения блока независимая проверка требует сохранения публичных title и description относительно исходной страницы.
+
 ### Проверка публичного H1
 
 Для независимой сверки `PublicPageReader.check_managed_heading` анонимно получает HTML по точному URL без редиректов. Проверяется один активный элемент `<h1 class="wp-block-heading seo-master-managed-h1">` с ожидаемым простым текстом после декодирования HTML. Совпадения в заголовке темы недостаточно. Дубли маркера, дополнительные атрибуты и вложенная разметка исключают подтверждение. Это проверка исходного HTML без оценки CSS и выполнения JavaScript. Сам вызов не меняет состояние операции.
@@ -128,7 +132,7 @@ Management берёт URL из задачи, а исходные значени�
 python -B -m tests.wordpress.seo_plugin_matrix --docker-context default --plugin-revision HEAD --plugins-dir /path/to/seo-plugin-zips
 ```
 
-Эти сочетания покрывают title/description для части AC-08. Для приёмки RC также требуются проверенные H1 и внутренние ссылки, полный сценарий согласования и staging pilot. Другие темы, настройки и версии требуют собственных прогонов.
+Дополнительно на отдельных страницах каждого сочетания проверяются помеченные H1 и абзац с внутренней ссылкой. Сценарий сверяет публичную разметку и неизменность title и description, после отката сравнивает исходный текст побайтово и проверяет заголовок записи. В этой матрице вызовы идут напрямую в CMS. Согласование проверяется отдельно в Compose. Для RC требуется пилот на staging. Другие темы, настройки и версии требуют собственных прогонов.
 
 ## Транзакционная модель и fail-closed
 Реализация в `includes/v2-store.php` требует обычный single-site-table mysqli/mysqlnd backend с trusted `$wpdb->prefix/posts/postmeta`, без `db.php` drop-in/sharding. Multisite/network activation и нестандартные database backends не сертифицированы.
@@ -180,7 +184,7 @@ Scripted store fixtures проверяют порядок ledger/target/write/sa
 2. Параллельные same-op requests, same ID с другим hash, разные операции со stale before, WP/manual meta insert/update/delete, missing rows и duplicate-key races. Проверяются bytes/ledger и число мутаций.
 3. Kill worker после первого поля и до ledger/COMMIT, lost COMMIT/HTTP response и рестарт БД: только atomic before-or-after, сохранённый receipt/status и reconciliation неизвестного исхода. Status не возвращает held receipt до commit или после rollback другой сессии, в том числе при исходном READ UNCOMMITTED.
 4. Отказ MyISAM/mixed engines, неверной charset/strict mode/schema/index, чужой транзакции, triggers/drop-ins до мутаций. DB trigger visibility и запрет конкурирующего административного DDL обязательны.
-5. Независимый public HTML, core theme и отдельная Yoast/RankMath title/description matrix; дубли и cache mismatch не дают verified. JSON-LD со сторонними SEO-плагинами остаётся manual до подтверждённой интеграции.
+5. Независимый public HTML, core theme и отдельная матрица Yoast/RankMath для title, description, H1 и ссылки; дубли и cache mismatch не дают verified. JSON-LD со сторонними SEO-плагинами остаётся manual до подтверждённой интеграции.
 6. Gateway approval/ownership/execution envelope, конкурирующие rollback IDs, guard collision/NULL/cross-kind, rollback+guard+receipt при crash/lost COMMIT и запрет второго rollback после manual return to after.
 7. Signed ZIP install/update, внешний trust bootstrap, tamper/traversal/unknown-key/missing-trust denials, ingress/TLS и сохранность dedup/guard при retention/decommission.
 

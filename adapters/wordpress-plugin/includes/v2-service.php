@@ -160,6 +160,7 @@ final class SM_V2_Service {
                 if ($now >= $payload['authorization_deadline']) { throw new SM_V2_Error('authorization_expired', 409); }
             }
             if ($block !== null) {
+                if ($block['field'] === 'h1') { $this->check_heading_description($before); }
                 [$before, $after, $candidate] = $this->store->plan_block($before, $block['field'], $block['value'], $block['destination_id'], false);
             } else {
                 $after = $before;
@@ -232,6 +233,14 @@ final class SM_V2_Service {
         });
     }
 
+    private function check_heading_description(array $snapshot): void {
+        // Rank Math may derive the public description from the first heading.
+        // Require the same explicit value accepted by the connector's frontend filter.
+        if (!$this->config->heading_requires_description()) { return; }
+        try { sm_v2_text($snapshot['fields']['description']['value'] ?? null, 2000); }
+        catch (SM_V2_Error $error) { throw new SM_V2_Error('heading_description_required', 422); }
+    }
+
     private function inspect_heading(array $payload, bool $dry_run): array {
         $keys = ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge'];
         sm_v2_keys($payload, $dry_run ? [...$keys, 'before_sha256', 'replacement'] : $keys);
@@ -248,8 +257,9 @@ final class SM_V2_Service {
         if (!$this->store instanceof SM_V2_Heading_Store) { throw new SM_V2_Error('unsupported_managed_heading', 422); }
         return $this->transaction(function () use ($payload, $dry_run): array {
             $entity_id = $payload['entity_id'];
-            $this->store->snapshot($entity_id);
+            $snapshot = $this->store->snapshot($entity_id);
             $this->store->assert_target_url($entity_id, $payload['target_url']);
+            if ($dry_run) { $this->check_heading_description($snapshot); }
             $view = $dry_run
                 ? $this->store->heading_dry_run($entity_id, $payload['before_sha256'], $payload['replacement'])
                 : $this->store->heading_snapshot($entity_id);

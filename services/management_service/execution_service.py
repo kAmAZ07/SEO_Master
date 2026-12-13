@@ -25,7 +25,7 @@ from services.management_service.recovery_policy import RecoveryState
 from services.management_service.preparation_policy import PreparationState
 from services.management_service.verification_policy import VerificationState
 from shared.hitl_rollback import RollbackRequest, bind_rollback_hash, make_rollback_command
-from shared.hitl_verification import PublicBaseline, PublicObservation
+from shared.hitl_verification import PublicBaseline, PublicObservation, block_matches
 
 SOURCE = "hitl_executor_v1"
 ENTITY = "deployment_operation"
@@ -100,11 +100,14 @@ class ExecutionService:
         return task, approval, version, scope, decision, valid_until
 
     def _ownership_deadline(self, version: RecommendationVersion, scope: Mapping[str, Any]) -> datetime:
+        return self.ownership_deadline(version.project_id, scope)
+
+    def ownership_deadline(self, project_id: str, scope: Mapping[str, Any]) -> datetime:
         verified = self.db.execute(text(
             "SELECT verified_at FROM audit_schema.domain_authorizations WHERE project_id=:project AND workspace_id=:workspace "
             "AND status='verified' AND scope_origin=:origin AND scope_path_prefix=:prefix "
             "AND revoked_at IS NULL"
-        ), {"project": version.project_id, "workspace": scope["workspace_id"], "origin": scope["origin"],
+        ), {"project": project_id, "workspace": scope["workspace_id"], "origin": scope["origin"],
             "prefix": scope["path_prefix"]}).scalar()
         if verified is None or not is_fresh("verified", verified, self.fresh_days, self.clock()):
             raise ApprovalError("execution_domain_authorization_required")
@@ -351,6 +354,9 @@ class ExecutionService:
                 row.meta = {**row.meta, "record": record, "record_hash": record_hash(record), "prepared": True}
             if row.meta["state"] == "preflight":
                 row.meta = {**row.meta, "state": "dry_run", "preparation": preparation.transition("dry_run", self.clock()).dump()}
+            if not rollback and "public_baseline" not in row.meta and "post_content_sha256" in before:
+                if public_baseline is None or not block_matches(record["version"], public_baseline.facts, original=True):
+                    raise ApprovalError("verification_baseline_invalid")
             if not rollback and "public_baseline" not in row.meta and public_baseline is not None:
                 if (public_baseline.url != version.target.url or public_baseline.final_url != version.target.url
                         or public_baseline.status != 200 or public_baseline.facts is None

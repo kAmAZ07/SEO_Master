@@ -54,6 +54,14 @@ def target(project_id,binding=None):
             await asyncio.Event().wait()
         return receipt
     client.apply=interrupted
+    status=client.status
+    async def status_interrupted(record):
+        receipt=await status(record)
+        if Path('/tmp/hold-status').exists():
+            Path('/tmp/status-received').write_text(record['operation_id'])
+            await asyncio.Event().wait()
+        return receipt
+    client.status=status_interrupted
     preflight=client.preflight
     async def snapshot_interrupted(version):
         snapshot=await preflight(version)
@@ -106,6 +114,8 @@ class AppStand:
         self.internal, self.executor, self.client_execution, self.jwt = (secrets.token_hex(32) for _ in range(4))
         self.redis_password, self.rabbit_password = secrets.token_hex(32), secrets.token_hex(32)
         self.master = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+        self.block_key = secrets.token_hex(32)
+        wp.private_values.append(self.block_key)
         wp.private_values.extend([self.internal, self.executor, self.client_execution, self.jwt, self.redis_password, self.rabbit_password, self.master])
 
     def build(self) -> None:
@@ -136,7 +146,7 @@ class AppStand:
         raise RuntimeError("own RabbitMQ startup timed out")
 
     def start(self, service: str, role_url: str, *, project_id: str | None = None, client_entry: str = CLIENT_ENTRY) -> str:
-        port = {"api": 8000, "management": 8004, "client": 8005}[service]
+        port = {"api": 8000, "management": 8004, "client": 8005, "semantic": 8002}[service]
         name = self.wp.owner + "-" + service
         environment = {"ENVIRONMENT": "production", "DATABASE_URL": role_url, "LOG_LEVEL": "WARNING",
             "REDIS_URL": "redis://:" + self.redis_password + "@redis:6379/0", "RABBITMQ_HOST": "rabbitmq",
@@ -148,6 +158,13 @@ class AppStand:
             environment["CLIENT_EXECUTION_API_KEY"] = self.client_execution
         if service == "management":
             environment["EXECUTOR_API_KEY"] = self.executor
+            environment.update(BLOCK_PROPOSAL_KEY=self.block_key, SEMANTIC_SERVICE_URL="http://semantic:8002")
+        if service == "semantic":
+            environment = {
+                "SEMANTIC_DATABASE_URL": make_url(role_url).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False),
+                "SEMANTIC_RABBITMQ_URL": "amqp://ar4:" + self.rabbit_password + "@rabbitmq:5672//",
+                "SEMANTIC_REDIS_URL": environment["REDIS_URL"], "SEMANTIC_BLOCK_PROPOSAL_KEY": self.block_key,
+                "SEMANTIC_AUTO_CREATE_TABLES": "false"}
         if service == "client":
             environment["MANAGEMENT_EXECUTOR_API_KEY"] = self.executor
             assert project_id is not None
@@ -173,7 +190,7 @@ class AppStand:
         assert info["HostConfig"]["ReadonlyRootfs"] is True
         host_port = info["NetworkSettings"]["Ports"][str(port) + "/tcp"][0]["HostPort"]
         base = "http://127.0.0.1:" + str(host_port)
-        path = "/health" if service == "api" else "/health/ready"
+        path = "/health" if service in {"api", "semantic"} else "/health/ready"
         for _ in range(60):
             try:
                 request(base, "GET", path)
@@ -196,10 +213,10 @@ class AppStand:
         self.apps.clear()
 
 
-def roles(database: TempDatabase, wp: NativeWordPress) -> dict[str, tuple[str, str, str]]:
+def roles(database: TempDatabase, wp: NativeWordPress, *, semantic: bool = False) -> dict[str, tuple[str, str, str]]:
     result: dict[str, tuple[str, str, str]] = {}
     database.engine.hide_parameters = True
-    for service in ("api", "management", "client"):
+    for service in ("api", "management", "client") + (("semantic",) if semantic else ()):
         role, password = "ar4_" + service + "_" + uuid4().hex[:10], secrets.token_hex(32)
         wp.private_values.append(password)
         with database.engine.begin() as conn:
@@ -208,7 +225,11 @@ def roles(database: TempDatabase, wp: NativeWordPress) -> dict[str, tuple[str, s
             conn.execute(text(f'GRANT SELECT ON ALL TABLES IN SCHEMA public,audit_schema,semantic_schema,reporting_schema TO "{role}"'))
             tables = ("public.users,audit_schema.workspaces,audit_schema.workspace_members,audit_schema.projects,audit_schema.domain_authorizations,audit_schema.project_integrations"
                 if service == "api" else "public.tasks,public.hitl_approvals,public.management_changelog,public.management_outbox" if service == "management" else "public.client_keys,public.deployment_log")
-            conn.execute(text(f'GRANT INSERT,UPDATE ON TABLE {tables} TO "{role}"'))
+            if service == "semantic":
+                conn.execute(text(f'GRANT INSERT ON semantic_schema.recommendation_versions TO "{role}"'))
+                conn.execute(text(f'GRANT INSERT,UPDATE ON public.event_outbox TO "{role}"'))
+            else:
+                conn.execute(text(f'GRANT INSERT,UPDATE ON TABLE {tables} TO "{role}"'))
             if service == "management":
                 conn.execute(text(f'GRANT INSERT ON public.hitl_history,public.processed_events TO "{role}"'))
         local = make_url(database.url).set(username=role, password=password)
@@ -416,6 +437,7 @@ def run_apps(wp: NativeWordPress) -> None:
                         assert journal['record'] == frozen
                         assert datetime.fromisoformat(journal['recovery']['next_attempt_at']) - datetime.fromisoformat(
                             attempts[0]['completed_at']) == timedelta(seconds=10)
+                        wp.run('exec', client_name, 'touch', '/tmp/hold-status')
                         break
                     assert journal['state'] in {'applying', 'outcome_unknown'}
                     time.sleep(.25)
@@ -423,7 +445,27 @@ def run_apps(wp: NativeWordPress) -> None:
                     raise AssertionError('status lookup did not record the real CMS outage')
             finally:
                 wp.run('unpause', container['Id'])
-            for _ in range(110):
+            # Kill the actual recovery worker after a validated status response,
+            # before its lease can be settled in Management.
+            deadline = time.monotonic() + 50
+            while time.monotonic() < deadline:
+                marker = wp.run('exec', client_name, 'sh', '-c',
+                                'if test -f /tmp/status-received; then cat /tmp/status-received; fi').strip()
+                if marker == operation_id:
+                    break
+                time.sleep(.5)
+            else:
+                raise AssertionError('recovery worker never received the committed status')
+            wp.run('kill', client_name)
+            interrupted = database.scalar('SELECT metadata FROM public.management_changelog WHERE id=:id', id=operation_id)
+            assert interrupted['state'] == 'outcome_unknown' and interrupted.get('receipt') is None
+            assert interrupted['record'] == frozen
+            lease = interrupted['recovery']['attempts'][-1]
+            assert lease['status'] == 'pending' and lease['number'] == 2
+            assert apply_requests() == initial_apply_requests + 1
+            wp.run('start', client_name)
+            # Real 60s lease expiry and 60s backoff, without changing DB clocks.
+            for _ in range(185):
                 if database.scalar("SELECT metadata->>'state' FROM public.management_changelog WHERE id=:id", id=references["operation_id"]) == "verified":
                     break
                 time.sleep(1)
@@ -432,7 +474,9 @@ def run_apps(wp: NativeWordPress) -> None:
             assert database.scalar("SELECT metadata->'record' FROM public.management_changelog WHERE id=:id", id=references["operation_id"]) == frozen
             recovery = database.scalar("SELECT metadata->'recovery' FROM public.management_changelog WHERE id=:id", id=operation_id)
             assert [(attempt['status'], attempt['error_code']) for attempt in recovery['attempts']] == [
-                ('failed', 'cms_unavailable'), ('succeeded', None)]
+                ('failed', 'cms_unavailable'), ('lease_expired', 'lease_expired'), ('succeeded', None)]
+            assert recovery['attempts'][1]['lease_id'] == lease['lease_id']
+            assert recovery['attempts'][2]['lease_id'] != lease['lease_id']
             database.run("UPDATE public.users SET is_active=true WHERE id=:id", id=actor)
             result = request(api, "POST", f"/api/hitl/tasks/{task_id}/apply", token=token, body=references)
             assert result["state"] == "verified" and title() == "Мастерская зимней обуви"
@@ -441,7 +485,7 @@ def run_apps(wp: NativeWordPress) -> None:
             assert count.strip() == "1"
             assert request(api, "POST", f"/api/hitl/tasks/{task_id}/apply", token=token, body=references) == result
             assert apply_requests() == initial_apply_requests + 1
-            print('PASS AR-13: real WordPress outage recorded without receipt; status recovery after unpause, one actual apply request and one CMS ledger entry.')
+            print('PASS AR-13: real WordPress outage, recovery worker SIGKILL after status, expired lease, one apply and one ledger entry.')
             assert database.scalar("SELECT count(*) FROM public.management_changelog WHERE source='hitl_executor_v1' AND id=:id", id=references["operation_id"]) == 1
             assert database.scalar("SELECT count(*) FROM public.management_changelog WHERE source='hitl_executor_v1'") == 2
             # Explicit rollback suffers a real Client SIGKILL after CMS commit too.

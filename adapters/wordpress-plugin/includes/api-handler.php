@@ -24,7 +24,11 @@ function seo_master_register_routes() {
         register_rest_route('seo-master/v1', '/' . $route, array('methods' => 'PATCH', 'callback' => 'seo_master_upgrade_required', 'permission_callback' => '__return_true'));
     }
     register_rest_route('seo-master/v2', '/capabilities', array('methods' => 'GET', 'callback' => 'seo_master_capabilities', 'permission_callback' => '__return_true'));
-    foreach (array('challenge', 'snapshot', 'dry-run', 'apply', 'rollback', 'rollback/dry-run', 'target-bound/apply', 'target-bound/dry-run', 'target-bound/rollback', 'target-bound/rollback/dry-run') as $route) {
+    foreach (array(
+        'challenge', 'snapshot', 'dry-run', 'apply', 'rollback', 'rollback/dry-run',
+        'target-bound/apply', 'target-bound/dry-run', 'target-bound/rollback', 'target-bound/rollback/dry-run',
+        'target-bound/heading-snapshot', 'target-bound/heading-dry-run', 'target-bound/link-dry-run',
+    ) as $route) {
         register_rest_route('seo-master/v2', '/' . $route, array('methods' => 'POST', 'callback' => 'seo_master_v2_request', 'permission_callback' => 'seo_master_v2_permission'));
     }
     register_rest_route('seo-master/v2', '/operations/(?P<operation_id>[0-9a-f-]{36})', array(
@@ -40,7 +44,7 @@ function seo_master_v2_config() {
         seo_master_get_env_value(array('SEO_MASTER_KEY_ID')), seo_master_get_env_value(array('SEO_MASTER_HMAC_SECRET')),
         seo_master_get_env_value(array('SEO_MASTER_RECEIPT_SECRET')),
         seo_master_get_env_value(array('SEO_MASTER_TRUSTED_GATEWAY')) === '1',
-        !seo_master_has_supported_seo_plugin(), seo_master_rank_math_ready()
+        !seo_master_has_supported_seo_plugin(), seo_master_rank_math_ready(), seo_master_has_rank_math()
     );
 }
 function seo_master_v2_store() {
@@ -76,6 +80,9 @@ function seo_master_capabilities() {
         'targets' => array('published_unprotected_post', 'published_unprotected_page'),
         'managed_fields' => seo_master_has_supported_seo_plugin() ? array('title', 'description') : array('title', 'description', 'jsonld'),
         'operations' => array('set', 'remove'),
+        'target_bound_blocks' => function_exists('get_template') && function_exists('get_stylesheet')
+            && get_template() === 'twentytwentyfive' && get_stylesheet() === 'twentytwentyfive'
+            ? array('h1', 'internal_link') : array(),
         'unsupported_manual' => array('post_title', 'h1', 'content', 'html', 'internal_links'),
         'storage_model' => 'innodb_atomic_meta_and_ledger_v2', 'snapshot_digest' => 'canonical_json_sha256_v2',
         'runtime_validation' => 'pending_real_wordpress_innodb_matrix',

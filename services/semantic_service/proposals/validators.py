@@ -20,6 +20,7 @@ from services.semantic_service.proposals.derive import derive_expected_checks, d
 from services.semantic_service.proposals.model import (
     CMS_FIELDS,
     MANAGED_OPERATIONS,
+    BlockPreview,
     PATHS,
     ChangeMode,
     ExecutionMode,
@@ -90,6 +91,7 @@ class TextContext:
     host: str = ""
     facts_text: str | None = None
     existing: tuple[str, ...] = field(default_factory=tuple)
+    page_url: str | None = None
 
 
 def clean_line(value: str) -> str:
@@ -233,8 +235,7 @@ def _check_schema_text(value: str, limit: int, ctx: TextContext, path: str) -> l
 
 
 def check_internal_link(value: str, ctx: TextContext, path: str) -> list[Issue]:
-    """Внутренняя ссылка: якорь, адрес на том же origin, позиция. Self-ссылка и дубль проверяются при составлении
-    набора ссылок (AL-14), где известны соседние ссылки."""
+    """Сверяем назначение с исходной страницей. Соседние ссылки учитывает подбор AL-14."""
     if not isinstance(value, str):
         return [Issue("value_not_text", path)]
     issues = check_text_safety(value, path)
@@ -251,13 +252,20 @@ def check_internal_link(value: str, ctx: TextContext, path: str) -> list[Issue]:
         issues.extend(check_text_safety(anchor, path + ".anchor"))
         if is_placeholder(anchor, ctx.host) or anchor.lower() in ("здесь", "тут", "click here", "here", "читать далее", "read more"):
             issues.append(Issue("anchor_generic", path))
-    if position not in LINK_POSITIONS:
+    if not isinstance(position, str) or position not in LINK_POSITIONS:
         issues.append(Issue("link_position_invalid", path))
     normalised = canonical_url(target) if isinstance(target, str) else None
     if normalised is None or normalised != target:
         issues.append(Issue("link_target_invalid", path))
     elif ctx.host and (urlsplit(target).hostname or "") != ctx.host:
         issues.append(Issue("link_target_foreign_host", path))
+    elif ctx.page_url is not None:
+        if canonical_origin(target) != canonical_origin(ctx.page_url):
+            issues.append(Issue("link_target_foreign_origin", path))
+        elif target == ctx.page_url:
+            issues.append(Issue("link_target_self", path))
+        elif any(part.lower().replace("%2e", ".") in {".", ".."} for part in urlsplit(target).path.split("/")):
+            issues.append(Issue("link_target_invalid", path))
     if not issues and value != canonical_json(data):
         issues.append(Issue("link_not_canonical", path))
     return issues
@@ -336,7 +344,7 @@ def validate_version(version: RecommendationVersion, facts_text: str | None = No
         issues.append(Issue("target_url_invalid", "target.url"))
     elif origin != version.target.origin or canonical_url(version.target.url) != version.target.url:
         issues.append(Issue("target_origin_mismatch", "target"))
-    ctx = TextContext(host=host_of(version.target.url), facts_text=facts_text)
+    ctx = TextContext(host=host_of(version.target.url), facts_text=facts_text, page_url=version.target.url)
 
     if len({e.evidence_id for e in version.evidence}) != len(version.evidence):
         issues.append(Issue("evidence_duplicate", "evidence"))
@@ -349,7 +357,8 @@ def validate_version(version: RecommendationVersion, facts_text: str | None = No
     if not any(c.mode is not ChangeMode.UNCHANGED for c in version.changes):
         issues.append(Issue("no_effective_change", "changes"))
 
-    cms_expected = CMS_FIELDS[op]
+    blocks = [item for item in version.preconditions if isinstance(item, BlockPreview)]
+    cms_expected = op.value if blocks else CMS_FIELDS[op]
     for change in version.changes:
         if not PATHS[op].fullmatch(change.path):
             issues.append(Issue("path_not_allowed", change.path))
@@ -362,13 +371,17 @@ def validate_version(version: RecommendationVersion, facts_text: str | None = No
             issues.append(Issue("nothing_to_remove", change.path))
         if change.mode is ChangeMode.SET:
             assert change.after is not None
-            issues.extend(_check_after(op, change.before, change.after, ctx, change.path))
+            after_issues = _check_after(op, change.before, change.after, ctx, change.path)
+            issues.extend(after_issues)
+            if blocks and op is OperationType.INTERNAL_LINK and not after_issues:
+                if json.loads(change.after)["position"] != "body" or change.path != "body.internal_link:1":
+                    issues.append(Issue("managed_link_position_invalid", change.path))
             if change.before_state == "value" and change.before == change.after:
                 issues.append(Issue("no_change", change.path))
 
     issues.extend(_check_derived_sections(version))
 
-    if (op in MANAGED_OPERATIONS) is False and version.execution_mode is not ExecutionMode.MANUAL:
+    if not blocks and op not in MANAGED_OPERATIONS and version.execution_mode is not ExecutionMode.MANUAL:
         issues.append(Issue("managed_not_supported", "execution_mode"))
 
     provenance_paths = sorted(p.path for p in version.provenance)
@@ -399,7 +412,7 @@ def _check_after(op: OperationType, before: str | None, after: str, ctx: TextCon
 def _check_derived_sections(version: RecommendationVersion) -> list[Issue]:
     """Предусловия и ожидаемые проверки должны точно соответствовать изменениям: их нельзя подменить."""
     issues: list[Issue] = []
-    if _as_multiset(version.preconditions) != _as_multiset(
+    if _as_multiset(item for item in version.preconditions if not isinstance(item, BlockPreview)) != _as_multiset(
         derive_preconditions(version.project_id, version.target, version.evidence, version.changes)
     ):
         issues.append(Issue("precondition_mismatch", "preconditions"))

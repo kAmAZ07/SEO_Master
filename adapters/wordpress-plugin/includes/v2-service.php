@@ -21,6 +21,17 @@ interface SM_V2_Target_Store extends SM_V2_Store {
     public function assert_target_url(int $entity_id, string $url): void;
 }
 
+interface SM_V2_Block_Store extends SM_V2_Target_Store {
+    public function link_dry_run(int $entity_id, string $anchor, string $destination_url, bool $reverse = false): array;
+    public function plan_block(array $base, string $field, string $value, ?int $destination, bool $reverse): array;
+    public function persist_block(array $before, array $after, string $candidate): void;
+}
+
+interface SM_V2_Heading_Store extends SM_V2_Target_Store {
+    public function heading_snapshot(int $entity_id): array;
+    public function heading_dry_run(int $entity_id, string $before_sha256, string $replacement): array;
+}
+
 final class SM_V2_Service {
     private Closure $clock;
     public function __construct(private SM_V2_Config $config, private SM_V2_Store $store, private string $plugin_version, ?Closure $clock = null) {
@@ -36,6 +47,8 @@ final class SM_V2_Service {
             '/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run',
             '/seo-master/v2/target-bound/apply', '/seo-master/v2/target-bound/dry-run',
             '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run',
+            '/seo-master/v2/target-bound/heading-snapshot', '/seo-master/v2/target-bound/heading-dry-run',
+            '/seo-master/v2/target-bound/link-dry-run',
         ], true)) { throw new SM_V2_Error('invalid_route', 400); }
         if (strlen($body) > 16384) { throw new SM_V2_Error('request_too_large', 413); }
         $is_command = in_array($route, ['/seo-master/v2/dry-run', '/seo-master/v2/apply', '/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run', '/seo-master/v2/target-bound/apply', '/seo-master/v2/target-bound/dry-run', '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run'], true);
@@ -79,6 +92,12 @@ final class SM_V2_Service {
                 return ['snapshot' => $snapshot, 'digest' => sm_v2_digest($snapshot)];
             });
         }
+        if ($route === '/seo-master/v2/target-bound/link-dry-run') {
+            return $this->inspect_link($payload);
+        }
+        if (in_array($route, ['/seo-master/v2/target-bound/heading-snapshot', '/seo-master/v2/target-bound/heading-dry-run'], true)) {
+            return $this->inspect_heading($payload, $route === '/seo-master/v2/target-bound/heading-dry-run');
+        }
         if (in_array($route, ['/seo-master/v2/rollback', '/seo-master/v2/rollback/dry-run', '/seo-master/v2/target-bound/rollback', '/seo-master/v2/target-bound/rollback/dry-run'], true)) {
             return $this->reverse($route, $payload, $operation, hash('sha256', $body), $now);
         }
@@ -102,13 +121,27 @@ final class SM_V2_Service {
             }
         }
         if ($operation !== $payload['operation_id']) { throw new SM_V2_Error('scope_mismatch', 403); }
-        $fields = sm_v2_validate_changes($payload['changes']);
+        $block = null;
+        if ($target_bound && ($payload['changes'][0]['op'] ?? null) === 'set_block') {
+            $block = $payload['changes'][0];
+            sm_v2_keys($block, ['op', 'field', 'value', 'destination_id']);
+            if (count($payload['changes']) !== 1 || !is_string($block['value']) ||
+                !in_array($block['field'], ['h1', 'internal_link'], true) ||
+                ($block['field'] === 'h1' ? $block['destination_id'] !== null :
+                 (!is_int($block['destination_id']) || $block['destination_id'] < 1 || $block['destination_id'] > 2147483647))) {
+                throw new SM_V2_Error('invalid_schema', 400);
+            }
+            if (!$this->store instanceof SM_V2_Block_Store) { throw new SM_V2_Error('unsupported_field', 422); }
+            $fields = [$block['field'] => ['state' => 'value', 'value' => $block['value']]];
+        } else {
+            $fields = sm_v2_validate_changes($payload['changes']);
+        }
         if (isset($fields['jsonld']) && !$this->config->can_write_jsonld()) { throw new SM_V2_Error('unsupported_field', 422); }
         if (!hash_equals(sm_v2_proposal_hash($payload), $payload['proposal_hash'])) { throw new SM_V2_Error('proposal_hash_conflict', 409); }
         $apply = in_array($route, ['/seo-master/v2/apply', '/seo-master/v2/target-bound/apply'], true);
         if ($apply && !$this->config->can_publish()) { throw new SM_V2_Error('trusted_gateway_required', 503); }
         $request_hash = hash('sha256', $body);
-        return $this->transaction(function () use ($route, $payload, $fields, $request_hash, $now, $apply, $target_bound): array {
+        return $this->transaction(function () use ($route, $payload, $fields, $request_hash, $now, $apply, $target_bound, $block): array {
             if ($apply) {
                 $existing = $this->store->lock_operation($payload['operation_id'], $request_hash);
                 if ($existing !== null) {
@@ -126,9 +159,14 @@ final class SM_V2_Service {
                 $now = ($this->clock)();
                 if ($now >= $payload['authorization_deadline']) { throw new SM_V2_Error('authorization_expired', 409); }
             }
+            if ($block !== null) {
+                if ($block['field'] === 'h1') { $this->check_heading_description($before); }
+                [$before, $after, $candidate] = $this->store->plan_block($before, $block['field'], $block['value'], $block['destination_id'], false);
+            } else {
+                $after = $before;
+                foreach ($fields as $field => $value) { $after['fields'][$field] = $value; }
+            }
             if (!hash_equals(sm_v2_digest($before), $payload['before_digest'])) { throw new SM_V2_Error('precondition_conflict', 409); }
-            $after = $before;
-            foreach ($fields as $field => $value) { $after['fields'][$field] = $value; }
             if (!hash_equals(sm_v2_digest($after), $payload['expected_after_digest'])) { throw new SM_V2_Error('after_digest_conflict', 409); }
             if (!$apply) {
                 return [
@@ -142,9 +180,10 @@ final class SM_V2_Service {
                 if ($before['fields'][$field] !== $value) { $changed[$field] = $value; }
             }
             if ($target_bound && ($this->clock)() >= $payload['authorization_deadline']) { throw new SM_V2_Error('authorization_expired', 409); }
-            if ($changed !== []) { $this->store->write_fields($payload['entity_id'], $changed); }
+            if ($block !== null) { $this->store->persist_block($before, $after, $candidate); }
+            elseif ($changed !== []) { $this->store->write_fields($payload['entity_id'], $changed); }
             // Read back under the same locks. Silent truncation, escaping, triggers or mixed state cannot be called applied.
-            if (!hash_equals(sm_v2_digest($this->store->snapshot($payload['entity_id'])), $payload['expected_after_digest'])) {
+            if ($block === null && !hash_equals(sm_v2_digest($this->store->snapshot($payload['entity_id'])), $payload['expected_after_digest'])) {
                 throw new SM_V2_Error('storage_postcondition_failed', 503);
             }
             $receipt = [
@@ -165,6 +204,74 @@ final class SM_V2_Service {
             return $receipt;
         });
     }
+    private function inspect_link(array $payload): array {
+        sm_v2_keys($payload, ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge',
+                             'destination_id', 'destination_url', 'anchor'], ['reverse']);
+        if (array_key_exists('reverse', $payload) && $payload['reverse'] !== true) { throw new SM_V2_Error('invalid_schema', 400); }
+        if (!is_int($payload['destination_id']) || $payload['destination_id'] < 1 || $payload['destination_id'] > 2147483647 ||
+            $payload['destination_id'] === $payload['entity_id'] || $payload['target_url'] === $payload['destination_url'] ||
+            !is_string($payload['challenge']) || preg_match('/\A[0-9a-f]{64}\z/D', $payload['challenge']) !== 1) {
+            throw new SM_V2_Error('invalid_schema', 400);
+        }
+        sm_v2_text($payload['anchor'], 400);
+        foreach (['target_url', 'destination_url'] as $key) {
+            if (!is_string($payload[$key]) || strlen($payload[$key]) > 2048) { throw new SM_V2_Error('invalid_schema', 400); }
+        }
+        if (!$this->store instanceof SM_V2_Block_Store) { throw new SM_V2_Error('unsupported_managed_link', 422); }
+        return $this->transaction(function () use ($payload): array {
+            $targets = [$payload['entity_id'] => $payload['target_url'], $payload['destination_id'] => $payload['destination_url']];
+            ksort($targets, SORT_NUMERIC);
+            foreach ($targets as $id => $url) {
+                $this->store->snapshot($id);
+                $this->store->assert_target_url($id, $url);
+            }
+            $response = $payload + [
+                'protocol' => 'seo-master/v2', 'kind' => 'link_dry_run_v1', 'key_id' => $this->config->key_id(),
+            ] + $this->store->link_dry_run($payload['entity_id'], $payload['anchor'], $payload['destination_url'], $payload['reverse'] ?? false);
+            $response['signature'] = $this->config->sign_receipt($response);
+            return $response;
+        });
+    }
+
+    private function check_heading_description(array $snapshot): void {
+        // Rank Math may derive the public description from the first heading.
+        // Require the same explicit value accepted by the connector's frontend filter.
+        if (!$this->config->heading_requires_description()) { return; }
+        try { sm_v2_text($snapshot['fields']['description']['value'] ?? null, 2000); }
+        catch (SM_V2_Error $error) { throw new SM_V2_Error('heading_description_required', 422); }
+    }
+
+    private function inspect_heading(array $payload, bool $dry_run): array {
+        $keys = ['project_id', 'site_id', 'entity_id', 'target_url', 'challenge'];
+        sm_v2_keys($payload, $dry_run ? [...$keys, 'before_sha256', 'replacement'] : $keys);
+        if (!is_string($payload['target_url']) || strlen($payload['target_url']) > 2048 ||
+            !is_string($payload['challenge']) || preg_match('/\A[0-9a-f]{64}\z/D', $payload['challenge']) !== 1) {
+            throw new SM_V2_Error('invalid_schema', 400);
+        }
+        if ($dry_run) {
+            if (!is_string($payload['before_sha256']) || preg_match('/\A[0-9a-f]{64}\z/D', $payload['before_sha256']) !== 1) {
+                throw new SM_V2_Error('invalid_schema', 400);
+            }
+            sm_v2_text($payload['replacement'], 512);
+        }
+        if (!$this->store instanceof SM_V2_Heading_Store) { throw new SM_V2_Error('unsupported_managed_heading', 422); }
+        return $this->transaction(function () use ($payload, $dry_run): array {
+            $entity_id = $payload['entity_id'];
+            $snapshot = $this->store->snapshot($entity_id);
+            $this->store->assert_target_url($entity_id, $payload['target_url']);
+            if ($dry_run) { $this->check_heading_description($snapshot); }
+            $view = $dry_run
+                ? $this->store->heading_dry_run($entity_id, $payload['before_sha256'], $payload['replacement'])
+                : $this->store->heading_snapshot($entity_id);
+            $response = $payload + [
+                'protocol' => 'seo-master/v2', 'kind' => $dry_run ? 'heading_dry_run_v1' : 'heading_snapshot_v1',
+                'key_id' => $this->config->key_id(),
+            ] + $view;
+            $response['signature'] = $this->config->sign_receipt($response);
+            return $response;
+        });
+    }
+
     private function reverse(string $route, array $payload, string $operation, string $request_hash, int $now): array {
         $target_bound = str_starts_with($route, '/seo-master/v2/target-bound/');
         $required = [
@@ -237,6 +344,14 @@ final class SM_V2_Service {
                 $now = ($this->clock)();
                 if ($now >= $payload['authorization_deadline']) { throw new SM_V2_Error('authorization_expired', 409); }
             }
+            $block = isset($original['after']['post_content_sha256']);
+            if ($block) {
+                if (!$target_bound || !$this->store instanceof SM_V2_Block_Store) { throw new SM_V2_Error('unsupported_field', 422); }
+                $field = array_key_first($original['after']['fields']);
+                $value = $field === 'h1' ? $original['before']['fields'][$field]['value'] : $original['after']['fields'][$field]['value'];
+                [$before, $restored, $candidate] = $this->store->plan_block($before, $field, $value, null, true);
+                if (!hash_equals(sm_v2_digest($restored), $original['before_digest'])) { throw new SM_V2_Error('precondition_conflict', 409); }
+            }
             if (!hash_equals(sm_v2_digest($before), $original['after_digest'])) { throw new SM_V2_Error('precondition_conflict', 409); }
             $after = $original['before'];
             if ($dry_run) {
@@ -248,12 +363,13 @@ final class SM_V2_Service {
                 ];
             }
             $changed = [];
-            foreach (['title', 'description', 'jsonld'] as $field) {
+            foreach ($block ? array_keys($before['fields']) : ['title', 'description', 'jsonld'] as $field) {
                 if ($before['fields'][$field] !== $after['fields'][$field]) { $changed[$field] = $after['fields'][$field]; }
             }
             if ($target_bound && ($this->clock)() >= $payload['authorization_deadline']) { throw new SM_V2_Error('authorization_expired', 409); }
-            if ($changed !== []) { $this->store->restore_fields($payload['entity_id'], $changed); }
-            if (!hash_equals(sm_v2_digest($this->store->snapshot($payload['entity_id'])), $original['before_digest'])) {
+            if ($block) { $this->store->persist_block($before, $after, $candidate); }
+            elseif ($changed !== []) { $this->store->restore_fields($payload['entity_id'], $changed); }
+            if (!$block && !hash_equals(sm_v2_digest($this->store->snapshot($payload['entity_id'])), $original['before_digest'])) {
                 throw new SM_V2_Error('storage_postcondition_failed', 503);
             }
             $receipt = [

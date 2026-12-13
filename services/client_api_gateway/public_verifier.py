@@ -9,7 +9,7 @@ from typing import Any, Awaitable, Callable, Protocol
 from fastapi import HTTPException
 
 from shared.hitl_verification import evaluate_public as evaluate_public
-from shared.hitl_verification import CACHE_HEADERS, PublicBaseline, PublicFacts, PublicObservation, VerificationResult, json_value
+from shared.hitl_verification import BlockFacts, CACHE_HEADERS, PublicBaseline, PublicFacts, PublicObservation, VerificationResult, json_value
 from shared.netpolicy import NetPolicyError, SafeHttpClient, parse_target
 
 
@@ -107,6 +107,79 @@ class PublicHTML(HTMLParser):
             raise PublicReadError("invalid_html") from exc
 
 
+class ManagedHeadingHTML(PublicHTML):
+    """Track the managed block separately from theme-generated headings."""
+
+    CDATA_CONTENT_ELEMENTS = ("script", "style", "textarea", "iframe", "xmp", "noembed", "noframes")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.index: int | None = None
+        self.inside = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.inside or tag == "plaintext":
+            raise PublicReadError("invalid_html")
+        if not self.inert and "seo-master-managed-h1" in (dict(attrs).get("class") or "").split():
+            if (self.index is not None or tag != "h1" or self.closed_heads != 1
+                    or attrs != [("class", "wp-block-heading seo-master-managed-h1")]):
+                raise PublicReadError("invalid_html")
+            self.index = len(self.h1)
+            self.inside = True
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.inside:
+            if tag != "h1":
+                raise PublicReadError("invalid_html")
+            self.inside = False
+        super().handle_endtag(tag)
+
+
+class ManagedLinkHTML(PublicHTML):
+    CDATA_CONTENT_ELEMENTS = ManagedHeadingHTML.CDATA_CONTENT_ELEMENTS
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.phase = "outside"
+        self.anchor = ""
+        self.href: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"plaintext", "base"}:
+            raise PublicReadError("invalid_html")
+        if self.phase == "paragraph" and tag == "a" and not self.anchor and len(attrs) == 1 and attrs[0][0] == "href" and attrs[0][1]:
+            self.href = attrs[0][1]
+            self.phase = "anchor"
+        elif self.phase not in {"outside", "done"}:
+            raise PublicReadError("invalid_html")
+        elif not self.inert and "seo-master-managed-link" in (dict(attrs).get("class") or "").split():
+            if self.phase == "done" or self.closed_heads != 1 or tag != "p" or attrs != [("class", "seo-master-managed-link")]:
+                raise PublicReadError("invalid_html")
+            self.phase = "paragraph"
+        if tag == "a" and len(self.links) >= 128:
+            raise PublicReadError("invalid_html")
+        super().handle_starttag(tag, attrs)
+
+    def handle_data(self, data: str) -> None:
+        if self.phase in {"paragraph", "anchor"}:
+            self.anchor += data
+            if len(self.anchor) > 100:
+                raise PublicReadError("invalid_html")
+        elif self.phase == "closed":
+            raise PublicReadError("invalid_html")
+        super().handle_data(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.phase == "anchor" and tag == "a":
+            self.phase = "closed"
+        elif self.phase in {"paragraph", "closed"} and tag == "p":
+            self.phase = "done"
+        elif self.phase not in {"outside", "done"}:
+            raise PublicReadError("invalid_html")
+        super().handle_endtag(tag)
+
+
 class PublicPageReader:
     def __init__(self, *, http: SafeHttpClient | None = None, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         # Forbid redirects entirely: an approved target cannot expand scope at any hop.
@@ -116,6 +189,37 @@ class PublicPageReader:
         self.clock = clock
 
     async def read(self, url: str) -> PublicObservation:
+        return await self._read(url, PublicHTML())
+
+    async def read_version(self, version: dict[str, Any]) -> PublicObservation:
+        url = version["target"]["url"]
+        field = version.get("operation_type")
+        if field not in {"h1", "internal_link"}:
+            return await self.read(url)
+        parser: ManagedHeadingHTML | ManagedLinkHTML = ManagedHeadingHTML() if field == "h1" else ManagedLinkHTML()
+        page = await self._read(url, parser)
+        if page.facts is None:
+            return page
+        href = None
+        if isinstance(parser, ManagedHeadingHTML):
+            value = page.facts.h1[parser.index] if parser.index is not None else ""
+        else:
+            value = parser.anchor if parser.phase == "done" else ""
+            href = parser.href
+        if not value or len(value) > 512 or (href and len(href) > 2048):
+            return page
+        facts = BlockFacts(**page.facts.model_dump(), managed_field=field, managed_text=value, managed_href=href)
+        return page.model_copy(update={"facts": facts})
+
+    async def check_managed_heading(self, url: str, expected: str) -> PublicObservation:
+        parser = ManagedHeadingHTML()
+        page = await self._read(url, parser)
+        if (page.facts is None or parser.index is None or not expected.strip()
+                or page.facts.h1[parser.index] != expected):
+            raise PublicReadError("managed_heading_mismatch")
+        return page
+
+    async def _read(self, url: str, parser: PublicHTML) -> PublicObservation:
         try:
             target = parse_target(url, self.policy)
             result = await self.http.fetch(target.url, policy=self.policy,
@@ -133,7 +237,7 @@ class PublicPageReader:
             encoding = charset.group(1).lower() if charset else "utf-8"
             if is_html and encoding in {"utf-8", "utf8", "us-ascii", "windows-1251", "iso-8859-1"}:
                 try:
-                    facts = PublicHTML().facts(result.body.decode(encoding))
+                    facts = parser.facts(result.body.decode(encoding))
                 except (UnicodeError, PublicReadError):
                     facts = None  # Keep HTTP/cache evidence even for unparseable HTML.
         return PublicObservation(url=target.url, final_url=result.final_url, observed_at=self.clock(), status=result.status,
@@ -166,7 +270,11 @@ class PublicVerifier:
         if not isinstance(token, str) or re.fullmatch(UUID_PATTERN, token) is None:
             raise HTTPException(502, "verification_claim_invalid")
         try:
-            observed = await self.reader.read(operation["record"]["version"]["target"]["url"])
+            version = operation["record"]["version"]
+            if version.get("operation_type") in {"h1", "internal_link"}:
+                observed = await self.reader.read_version(version)
+            else:
+                observed = await self.reader.read(version["target"]["url"])
         except PublicReadError as exc:
             result = VerificationResult(error_code="network_policy" if str(exc) == "network_policy" else "fetch_failed")
         else:

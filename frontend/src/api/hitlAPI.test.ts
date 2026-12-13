@@ -32,6 +32,24 @@ const verifiedEvidence = () => ({ status: 'matched', attempts: 1, max_attempts: 
 const operationContext = { taskId: 'task-1', projectId: 'project-1', recommendationVersionId: 'version-1', contentHash: 'a'.repeat(64) }
 
 describe('hitlAPI', () => {
+  it.each(['h1', 'internal_link'])('binds verified managed %s to the receipt and observed block', async (field) => {
+    const { fetchOperation } = await import('./hitlAPI')
+    for (const rollback of [false, true]) {
+      const wire = operationWire(rollback)
+      wire.state = rollback ? 'rollback_verified' : 'verified'
+      wire.record.version.changes[0].cms_field = field
+      wire.receipt.applied_fields = [field]
+      const evidence = verifiedEvidence()
+      evidence.last_result.checks[1].field = field
+      Object.assign(evidence.last_result.observation.facts, { managed_field: field })
+      wire.verification = evidence
+      apiMock.get.mockResolvedValueOnce({ data: wire })
+      await expect(fetchOperation(operationContext, 'operation-1')).resolves.toMatchObject({ state: wire.state })
+      Object.assign(evidence.last_result.observation.facts, { managed_field: 'title' })
+      apiMock.get.mockResolvedValueOnce({ data: wire })
+      await expect(fetchOperation(operationContext, 'operation-1')).rejects.toThrow('operation_evidence_invalid')
+    }
+  })
   it('preserves unknown and zero priority and rejects malformed priority contracts', async () => {
     const { normalizePriority } = await import('./hitlAPI')
     const priority = { formula_version: 'priority_v1', revision: 0,

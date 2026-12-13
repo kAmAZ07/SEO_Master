@@ -4,7 +4,7 @@
 
 ## Область поддержки
 
-Управляемые поля — title, description и ограниченный JSON-LD. H1/content/interlinks остаются unsupported/manual до поддерживаемого контракта. Receipt подтверждает CMS-запись, а публичное verified требует отдельного анонимного чтения; состояния и rollout/rollback authority описаны в [EXECUTION.md](EXECUTION.md).
+Управляемые поля — title, description и ограниченный JSON-LD. Для H1 и внутренней ссылки предусмотрена отдельная команда с привязкой к помеченному блоку. Произвольный HTML остаётся ручной задачей. Receipt подтверждает CMS-запись, а публичное verified требует отдельного анонимного чтения; состояния и rollout/rollback authority описаны в [EXECUTION.md](EXECUTION.md).
 
 Поддержка конкретной WordPress/PHP/theme/SEO-plugin комбинации требует отдельной матрицы по DEC-06. Закреплённые версии native fixture заданы в `tests/wordpress/native.py`; успешный отдельный fixture не подтверждает полную матрицу или release readiness.
 
@@ -66,9 +66,59 @@ Request hash для идемпотентности — SHA-256 исходных 
 - `{"op":"set","field":"jsonld","value":"JSON string"}`: максимум 8192 bytes; object с обязательными `@context:"https://schema.org"`, `@type` из `WebPage`/`Article`/`Organization`, `name`, необязательным `description`. Других ключей, graphs, URL, HTML или произвольной вложенности нет. Это basic JSON-LD, не обещание rich-result eligibility.
 - `{"op":"remove","field":"..."}`: строго без value; after становится missing.
 Unknown op/field, missing/null/empty/whitespace-only set values, лишние ключи, повторы поля, управляющие символы/NUL, `<`/`>`, XSS и oversize отклоняются **для всего набора до первой бизнес-записи**. PHP serialized-looking values также запрещены: прямое хранение таких строк нельзя передавать WP `maybe_unserialize`. Значения не «исправляются» санитайзером после одобрения. Новые apply и их dry-run дополнительно проверяют обратимость всего before: unsafe историческое значение в любом managed field даёт `unsupported_snapshot`, 422 до первой бизнес-записи; failed transaction не оставляет reservation.
-`post_title`, H1, content/HTML, internal links не изменяются. Прежний `the_title` hook отключён. Наличие старых `_seo_master_h1`/`_seo_master_interlinks` не превращает их в реализованную capability.
+Обычные команды метаданных не меняют `post_title`, H1, HTML и внутренние ссылки. Прежний `the_title` hook отключён. Наличие старых `_seo_master_h1`/`_seo_master_interlinks` не превращает их в реализованную capability.
 Title/description выводятся через core/Yoast/RankMath filters; без SEO-плагина description выводится в `wp_head` с `esc_attr`. JSON-LD выводится с `JSON_HEX_TAG|AMP|APOS|QUOT`, не может закрыть script element. Существующие значения повторно проверяются перед выводом.
 С Yoast/RankMath JSON-LD **manual/unsupported**: v2 отклоняет такую запись (`unsupported_field`, 422), graph filters оставляют сторонние узлы без изменений. Эта консервативная граница сохраняется до реальной merge/conflict compatibility matrix. Произвольная тема/плагин может создавать второй description/schema: публичный verifier обязателен, универсальное отсутствие дублей не заявляется.
+
+### Подписанный снимок управляемого H1
+
+`POST /seo-master/v2/target-bound/heading-snapshot` читает помеченный блок опубликованной записи или страницы. Запрос подписывается в существующем HMAC-контексте. В JSON передаются `project_id`, `site_id`, `entity_id`, точный `target_url` и новый 64-hex `challenge`. Проверка URL выполняется внутри транзакции после блокировки записи.
+
+Поддерживается Twenty Twenty-Five с обычным верхнеуровневым блоком Gutenberg Heading уровня 1. В настройках блока задайте дополнительный класс `seo-master-managed-h1`. Принимается ровно один явно закрытый блок с простым текстом. Вложение, дубли, форматирование внутри заголовка, другая тема или объём исходника свыше 256 КиБ дают `unsupported_managed_heading`.
+
+Ответ `heading_snapshot_v1` содержит исходные привязки и challenge, `protocol`, `key_id`, `heading`, `post_content_sha256` и `signature`. Хеш относится ко всем сохранённым байтам `post_content`. Client Gateway проверяет подпись и свежий challenge. Этот маршрут доступен для чтения. Для публикации нужны отдельная проверка публичного HTML, одобренная версия и поддержка публикации с откатом. Прежний `/snapshot` возвращает поля title, description и JSON-LD. [Структура блоков WordPress](https://developer.wordpress.org/reference/functions/parse_blocks/)
+
+`POST /seo-master/v2/target-bound/heading-dry-run` добавляет к запросу снимка `before_sha256` и `replacement`. Первый параметр сверяется с текущим хешем, устаревший снимок даёт `precondition_conflict`. Второй содержит простой текст до 512 байт. WordPress вычисляет будущие байты заменой текста одного блока, сохраняя исходные байты остальных блоков. Равный текст сохраняет исходный хеш.
+
+Подписанный ответ `heading_dry_run_v1` возвращает привязки запроса, исходный текст, `post_content_sha256` и `expected_post_content_sha256`. Предпросмотр работает в транзакции чтения с блокировкой записи. Правка контента и запись квитанции относятся к отдельному этапу публикации.
+
+### Предпросмотр внутренней ссылки
+
+Маршрут `POST /seo-master/v2/target-bound/link-dry-run` использует те же подпись, nonce и challenge. К полям `project_id`, `site_id`, `entity_id`, `target_url`, `challenge` добавляются `destination_id`, `destination_url` и `anchor`. Обе записи должны быть разными, опубликованными на одном сайте, без пароля и с точными постоянными адресами. Client Gateway проверяет оба URL в области подключения. WordPress блокирует записи в порядке ID.
+
+Поддержан один верхнеуровневый блок Gutenberg `core/paragraph` в Twenty Twenty-Five с единственным атрибутом `className` со значением `seo-master-managed-link`. Текст абзаца должен точно совпадать с анкором. Предпросмотр оборачивает только этот текст в ссылку в памяти. Повтор маркера, неизвестная тема, вложенная разметка и уже оформленная ссылка дают `unsupported_managed_link`.
+
+Ответ `link_dry_run_v1` связывает подписанные параметры с хешами исходного и ожидаемого `post_content`. Предпросмотр не создаёт операцию. При откате параметр `reverse: true` проверяет уже установленную ссылку и вычисляет хеш исходного абзаца.
+
+### Подготовка и согласование блока
+
+В локальном окружении выполните `python scripts/project.py bootstrap --mode dev` для добавления отдельного ключа `BLOCK_PROPOSAL_KEY`. Его получают только Management Web и Semantic. После обновления конфигурации пересоберите сервисы. Плагин должен быть установлен из подписанной сборки с поддержкой `set_block`.
+
+`POST /api/projects/{project_id}/tasks/{task_id}/wordpress-preview` требует Bearer-сессию и право MANAGE. Для H1 нужна задача UPDATE_CONTENT, для ссылки ADD_INTERNAL_LINKS. Задача должна быть в состоянии PENDING без предыдущего согласования. Нужны действующее подтверждение домена и завершённый полный аудит точного URL.
+
+Для замены единственного H1 из аудита передайте
+
+```json
+{"entity_id":42,"entity_kind":"post","field":"h1","text":"Мастерская зимней обуви"}
+```
+
+Для ссылки на опубликованную страницу того же проекта передайте анкор из помеченного абзаца и точное назначение
+
+```json
+{"entity_id":42,"entity_kind":"post","field":"internal_link","text":"Зимние ботинки","destination_id":73,"destination_url":"https://shop.example/catalog/boots"}
+```
+
+Management берёт URL из задачи, а исходные значения и хеши получает через подписанный предпросмотр Client Gateway. Semantic сохраняет неизменяемую версию. Ответ содержит `approval_id`, `recommendation_version_id`, `content_hash` и статус `pending`. При неподдерживаемой теме или разметке автоматическая подготовка прекращается (409), остаётся ручной путь. Общие операции с полями метаданных по-прежнему исключают H1 и ссылки. Список `target_bound_blocks` описывает возможности темы, пригодность конкретной записи проверяется отдельно.
+
+После просмотра версии, явного одобрения и отдельной команды применения Gateway проверяет исходную публичную страницу. Команда `set_block` допускает один блок. Изменение сверяет хеш полного `post_content` под блокировкой и сохраняет квитанцию в той же транзакции. Изменение соседнего текста блокирует и применение, и откат. При откате восстанавливаются исходные байты, затем выполняется новая анонимная проверка. Для ссылки должны совпасть помеченный абзац, текст и адрес, а число ссылок на назначение должно измениться с нуля до одной и вернуться к нулю.
+
+### Заголовок и автоматическое описание
+
+Rank Math может использовать первый H1 для формирования description. При активном Rank Math для управляемой замены H1 требуется валидное явное описание `_seo_master_meta_description`. Проверка выполняется по заблокированному снимку при предпросмотре и перед первой записью. Если описания нет, вернётся `heading_description_required` (422). Изменение остаётся ручным до отдельного согласования description. Чтение снимка и восстановление прежней версии остаются доступны. Для любого изменения блока независимая проверка требует сохранения публичных title и description относительно исходной страницы.
+
+### Проверка публичного H1
+
+Для независимой сверки `PublicPageReader.check_managed_heading` анонимно получает HTML по точному URL без редиректов. Проверяется один активный элемент `<h1 class="wp-block-heading seo-master-managed-h1">` с ожидаемым простым текстом после декодирования HTML. Совпадения в заголовке темы недостаточно. Дубли маркера, дополнительные атрибуты и вложенная разметка исключают подтверждение. Это проверка исходного HTML без оценки CSS и выполнения JavaScript. Сам вызов не меняет состояние операции.
 
 ### Матрица метаданных со сторонними плагинами
 
@@ -82,7 +132,7 @@ Title/description выводятся через core/Yoast/RankMath filters; б�
 python -B -m tests.wordpress.seo_plugin_matrix --docker-context default --plugin-revision HEAD --plugins-dir /path/to/seo-plugin-zips
 ```
 
-Эти сочетания покрывают title/description для части AC-08. Для приёмки RC также требуются проверенные H1 и внутренние ссылки, полный сценарий согласования и staging pilot. Другие темы, настройки и версии требуют собственных прогонов.
+Дополнительно на отдельных страницах каждого сочетания проверяются помеченные H1 и абзац с внутренней ссылкой. Сценарий сверяет публичную разметку и неизменность title и description, после отката сравнивает исходный текст побайтово и проверяет заголовок записи. В этой матрице вызовы идут напрямую в CMS. Согласование проверяется отдельно в Compose. Для RC требуется пилот на staging. Другие темы, настройки и версии требуют собственных прогонов.
 
 ## Транзакционная модель и fail-closed
 Реализация в `includes/v2-store.php` требует обычный single-site-table mysqli/mysqlnd backend с trusted `$wpdb->prefix/posts/postmeta`, без `db.php` drop-in/sharding. Multisite/network activation и нестандартные database backends не сертифицированы.
@@ -134,7 +184,7 @@ Scripted store fixtures проверяют порядок ledger/target/write/sa
 2. Параллельные same-op requests, same ID с другим hash, разные операции со stale before, WP/manual meta insert/update/delete, missing rows и duplicate-key races. Проверяются bytes/ledger и число мутаций.
 3. Kill worker после первого поля и до ledger/COMMIT, lost COMMIT/HTTP response и рестарт БД: только atomic before-or-after, сохранённый receipt/status и reconciliation неизвестного исхода. Status не возвращает held receipt до commit или после rollback другой сессии, в том числе при исходном READ UNCOMMITTED.
 4. Отказ MyISAM/mixed engines, неверной charset/strict mode/schema/index, чужой транзакции, triggers/drop-ins до мутаций. DB trigger visibility и запрет конкурирующего административного DDL обязательны.
-5. Независимый public HTML, core theme и отдельная Yoast/RankMath title/description matrix; дубли и cache mismatch не дают verified. JSON-LD со сторонними SEO-плагинами остаётся manual до подтверждённой интеграции.
+5. Независимый public HTML, core theme и отдельная матрица Yoast/RankMath для title, description, H1 и ссылки; дубли и cache mismatch не дают verified. JSON-LD со сторонними SEO-плагинами остаётся manual до подтверждённой интеграции.
 6. Gateway approval/ownership/execution envelope, конкурирующие rollback IDs, guard collision/NULL/cross-kind, rollback+guard+receipt при crash/lost COMMIT и запрет второго rollback после manual return to after.
 7. Signed ZIP install/update, внешний trust bootstrap, tamper/traversal/unknown-key/missing-trust denials, ingress/TLS и сохранность dedup/guard при retention/decommission.
 

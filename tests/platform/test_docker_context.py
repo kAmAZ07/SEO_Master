@@ -109,6 +109,7 @@ class DockerContextTests(unittest.TestCase):
             "services/semantic_service/schemas/ff_score.py",
             "services/semantic_service/proposals/__init__.py",
             "services/semantic_service/proposals/model.py",
+            "services/semantic_service/proposals/builder.py",
             "services/semantic_service/proposals/facts.py",
             "services/semantic_service/proposals/derive.py",
             "services/semantic_service/proposals/validators.py",

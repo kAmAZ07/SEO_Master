@@ -32,7 +32,8 @@ final class SM_V2_Config {
     public function __construct(
         private string $project, private string $site, private string $key_id,
         private string $secret, private string $receipt_secret, private bool $trusted_gateway,
-        private bool $allow_jsonld = true, private bool $rank_math_ready = true
+        private bool $allow_jsonld = true, private bool $rank_math_ready = true,
+        private bool $heading_requires_description = false
     ) {
         if (!sm_v2_uuid($project) || !sm_v2_uuid($site) ||
             preg_match('/\A[A-Za-z0-9_-]{1,64}\z/D', $key_id) !== 1 ||
@@ -50,6 +51,7 @@ final class SM_V2_Config {
     public function can_publish(): bool { return $this->trusted_gateway; }
     public function can_write_jsonld(): bool { return $this->allow_jsonld; }
     public function rank_math_ready(): bool { return $this->rank_math_ready; }
+    public function heading_requires_description(): bool { return $this->heading_requires_description; }
     public function verify(string $message, string $signature): bool {
         return hash_equals(hash_hmac('sha256', $message, $this->secret), $signature);
     }
@@ -244,11 +246,17 @@ function sm_v2_restore_state($state): array {
 }
 function sm_v2_validate_snapshot($snapshot, bool $must_restore = false): array {
     if (!is_array($snapshot)) { throw new SM_V2_Error('invalid_schema', 400); }
-    sm_v2_keys($snapshot, ['entity_id', 'post_type', 'post_status', 'fields']);
+    sm_v2_keys($snapshot, ['entity_id', 'post_type', 'post_status', 'fields'], ['post_content_sha256']);
     if (!is_int($snapshot['entity_id']) || $snapshot['entity_id'] < 1 || $snapshot['entity_id'] > 2147483647 ||
         !in_array($snapshot['post_type'], ['post', 'page'], true) || $snapshot['post_status'] !== 'publish' ||
         !is_array($snapshot['fields'])) { throw new SM_V2_Error('invalid_schema', 400); }
-    sm_v2_keys($snapshot['fields'], ['title', 'description', 'jsonld']);
+    if (array_key_exists('post_content_sha256', $snapshot)) {
+        if (!is_string($snapshot['post_content_sha256']) || preg_match('/\A[0-9a-f]{64}\z/D', $snapshot['post_content_sha256']) !== 1 ||
+            !in_array(array_keys($snapshot['fields']), [['h1'], ['internal_link']], true) ||
+            (isset($snapshot['fields']['h1']) && ($snapshot['fields']['h1']['state'] ?? null) !== 'value')) {
+            throw new SM_V2_Error('invalid_schema', 400);
+        }
+    } else { sm_v2_keys($snapshot['fields'], ['title', 'description', 'jsonld']); }
     foreach ($snapshot['fields'] as $state) {
         if ($must_restore) { sm_v2_restore_state($state); continue; }
         if (!is_array($state) || !isset($state['state'])) { throw new SM_V2_Error('invalid_schema', 400); }
@@ -295,11 +303,14 @@ function sm_v2_validate_receipt(array $receipt): void {
         throw new SM_V2_Error('invalid_schema', 400);
     }
     $changed = [];
-    foreach (['title', 'description', 'jsonld'] as $field) {
+    if (array_diff_key($before['fields'], $after['fields']) || array_diff_key($after['fields'], $before['fields'])) {
+        throw new SM_V2_Error('invalid_schema', 400);
+    }
+    foreach (array_keys($before['fields']) as $field) {
         if ($before['fields'][$field] !== $after['fields'][$field]) { $changed[] = $field; }
     }
     foreach ($receipt['applied_fields'] as $field) {
-        if (!is_string($field) || !in_array($field, ['title', 'description', 'jsonld'], true)) { throw new SM_V2_Error('invalid_schema', 400); }
+        if (!is_string($field) || !isset($before['fields'][$field])) { throw new SM_V2_Error('invalid_schema', 400); }
     }
     $applied = $receipt['applied_fields'];
     sort($applied, SORT_STRING);

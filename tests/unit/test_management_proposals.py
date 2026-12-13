@@ -35,6 +35,56 @@ def audit_fixture():
             "findings": [{"code": "title_too_short", "details": {"url": TARGET_URL}}]}
 
 
+@pytest.mark.parametrize("failure", ["wrong_project", "foreign_link", "audit_drift", "permission_lost", "tampered"])
+def test_block_proposal_rechecks_authority_before_accepting_a_version(monkeypatch, failure):
+    from services.management_service import block_proposals as blocks
+    from services.management_service.approval_policy import ApprovalError, UserActor
+    from shared.hitl_execution import BlockDraft
+    from urllib.parse import urlsplit
+
+    url = urlsplit(TARGET_URL)
+    scope = {"origin": f"{url.scheme}://{url.netloc}", "path_prefix": "/", "status": "active"}
+    link = failure == "foreign_link"
+    task = SimpleNamespace(project_id=PROJECT_ID, url=TARGET_URL,
+                           task_type=blocks.TaskType.ADD_INTERNAL_LINKS if link else blocks.TaskType.UPDATE_CONTENT)
+    if failure == "wrong_project":
+        task.project_id = TASK_ID
+    authority = Mock()
+    authority.project_scope.return_value = scope
+    authority.latest_version.return_value = None
+    authority.latest_audit_page.return_value = audit_fixture()
+    monkeypatch.setattr(blocks, "ApprovalService", lambda db: authority)
+    monkeypatch.setattr(blocks, "ExecutionService", Mock())
+    monkeypatch.setattr(blocks, "require_editable", Mock())
+    access = Mock(return_value=task)
+    if failure == "permission_lost":
+        access.side_effect = [task, task, ApprovalError("permission_lost")]
+    monkeypatch.setattr(blocks, "accessible_task", access)
+    monkeypatch.setattr(blocks.settings, "BLOCK_PROPOSAL_KEY", "b"*40)
+    draft = BlockDraft(field="internal_link" if link else "h1", entity_id=8, entity_kind="page",
+                       text="Мастерская зимней обуви", destination_id=9 if link else None,
+                       destination_url="https://elsewhere.test/boots" if link else None)
+    calls = []
+
+    async def post(endpoint, headers, payload):
+        calls.append(endpoint)
+        if endpoint.endswith("/block-preview"):
+            return {"site_id": TASK_ID, "post_content_sha256": "a"*64, "expected_post_content_sha256": "b"*64,
+                    "before": "Changed" if failure == "audit_drift" else "Мастерская обуви"}
+        if failure == "tampered":
+            payload["changes"][0]["after"] = "Unreviewed title"
+        return payload
+
+    monkeypatch.setattr(blocks, "_post", post)
+    errors = {"wrong_project": "task_not_found", "foreign_link": "task_target_out_of_scope",
+              "audit_drift": "wordpress_audit_mismatch", "permission_lost": "permission_lost",
+              "tampered": "wordpress_preview_invalid"}
+    with pytest.raises(ApprovalError, match=errors[failure]):
+        asyncio.run(blocks.prepare_block(Mock(), UserActor(TASK_ID), PROJECT_ID, TASK_ID, draft))
+    assert len(calls) == (0 if link or failure == "wrong_project" else 1 if failure == "audit_drift" else 2)
+    authority.prepare.assert_not_called()
+
+
 def test_automatic_request_uses_persisted_exact_page_evidence():
     crawl = audit_fixture()
     request = audit_proposal_request(crawl, project_id=PROJECT_ID, task_id=TASK_ID, url=TARGET_URL)

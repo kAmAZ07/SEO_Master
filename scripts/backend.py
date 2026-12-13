@@ -37,6 +37,7 @@ PROFILES = (
         "tests/unit/test_management_proposals.py",
         "tests/unit/test_management_approvals.py",
         "tests/unit/test_management_recovery.py",
+        "tests/unit/test_recovery_archive.py",
         "tests/unit/test_verification_policy.py",
         "tests/unit/test_management_event_outbox_producer.py",
     )),

@@ -2,12 +2,16 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import gzip
+import tarfile
+import tempfile
 from pathlib import Path
 import subprocess
 import unittest
 from unittest.mock import patch
 
 from scripts import image_checks, project
+from tests.e2e.image_credentials import check_saved_image
 
 
 PROJECT = "seo-local-dev-" + "a" * 24
@@ -15,6 +19,32 @@ CONTAINER_ID = "b" * 64
 
 
 class ImageCheckTests(unittest.TestCase):
+    def test_credentials_in_config_and_deleted_or_compressed_layers_are_rejected(self) -> None:
+        marker = "disposable-marker"
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "image.tar"
+            for location in ("config", "first", "last", "clean", "unknown"):
+                with tarfile.open(path, "w") as archive:
+                    def add(name: str, data: bytes) -> None:
+                        member = tarfile.TarInfo(name)
+                        member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+
+                    add("manifest.json", b'[{"Config":"config","Layers":["first","last"]}]')
+                    add("config", marker.encode() if location == "config" else b"{}")
+                    padding = bytes(1024 * 1024 - 3)
+                    add("first", padding + (marker.encode() if location == "first" else b"clean"))
+                    add("last", b"unknown" if location == "unknown" else gzip.compress(
+                        padding + (marker.encode() if location == "last" else b"whiteout")))
+                if location == "clean":
+                    self.assertEqual(check_saved_image(path, [marker]), 2)
+                elif location == "unknown":
+                    with self.assertRaises(ValueError):
+                        check_saved_image(path, [marker])
+                else:
+                    with self.assertRaisesRegex(AssertionError, "^fixture_credential_in_image$"):
+                        check_saved_image(path, [marker])
+
     def test_probe_covers_every_distinct_dockerfile_without_infrastructure(self) -> None:
         self.assertEqual({service.value for service in image_checks.ImageService}, {
             "api-gateway", "audit-service", "semantic-service", "reporting-service",

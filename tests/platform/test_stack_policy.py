@@ -31,6 +31,9 @@ class StackPolicyTests(unittest.TestCase):
         self.assertEqual({name for name, service in services.items() if
                           "CLIENT_EXECUTION_API_KEY" in service.get("environment", {})},
                          {"api-gateway", "client-api-gateway"})
+        self.assertEqual({name for name, service in services.items() if
+                          {"BLOCK_PROPOSAL_KEY", "SEMANTIC_BLOCK_PROPOSAL_KEY"}.intersection(service.get("environment", {}))},
+                         {"management-web", "semantic-service"})
 
     def test_runtime_images_are_pinned_hashed_and_non_root(self) -> None:
         for filename, profile in RUNTIME_DOCKERFILES.items():

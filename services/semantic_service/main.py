@@ -1,9 +1,10 @@
 import asyncio
+import hmac
 import logging
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
@@ -33,10 +34,10 @@ from services.semantic_service.analysis.internal_links import suggest_internal_l
 from services.semantic_service.analysis.pipeline import create_semantic_analysis
 from services.semantic_service.proposals.facts import ProposalRequest
 from services.semantic_service.proposals.generator import generate_proposals
-from services.semantic_service.proposals.model import recommendation_version_json_schema
+from services.semantic_service.proposals.model import BlockPreview, RecommendationVersion, recommendation_version_json_schema
 from services.semantic_service.proposals.repository import CorruptedVersion, SqlProposalStore
 from services.semantic_service.proposals.store import ProposalStore, VersionConflict
-from services.semantic_service.proposals.validators import ProposalRejected
+from services.semantic_service.proposals.validators import ProposalRejected, validate_version
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +259,30 @@ async def ff_score(payload: FFScoreRequest) -> FFScoreResponse:
 async def recommendation_version_schema() -> dict:
     """Единственная опубликованная схема предложения. Источник — модель в коде semantic_service."""
     return recommendation_version_json_schema()
+
+
+def require_block_producer(x_block_proposal_key: str = Header(default="")) -> None:
+    key = settings.block_proposal_key.encode()
+    if len(key) < 32 or not hmac.compare_digest(key, x_block_proposal_key.encode()):
+        raise HTTPException(403, "block_producer_required")
+
+
+@app.post("/internal/wordpress/proposals", dependencies=[Depends(require_block_producer)])
+async def store_block_proposal(version: RecommendationVersion, store: ProposalStore = Depends(get_store)) -> dict:
+    if not any(isinstance(p, BlockPreview) for p in version.preconditions) or validate_version(version):
+        raise HTTPException(422, "block_version_invalid")
+    previous = await store.latest(version.project_id, version.target.url, version.operation_type)
+    if previous is not None and previous.content_hash == version.content_hash:
+        return previous.model_dump(mode="json")
+    if ((previous is None and version.version != 1) or
+            (previous is not None and (version.version != previous.version + 1
+             or version.previous_version_id != previous.version_id or version.recommendation_id != previous.recommendation_id))):
+        raise HTTPException(409, "block_version_conflict")
+    try:
+        await store.append(version)
+    except VersionConflict as exc:
+        raise HTTPException(409, "block_version_conflict") from exc
+    return version.model_dump(mode="json")
 
 
 @app.post("/semantic/proposals")

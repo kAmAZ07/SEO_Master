@@ -6,12 +6,12 @@
 """
 import os
 
+import pytest
+
 os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://user:password@localhost:5432/test")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-unit-tests-only-0123456789")
 os.environ.setdefault("INTERNAL_API_KEY", "test-internal-key-0123456789")
-
-import pytest
 
 EXPECTED_OPERATIONS = [
     ("DELETE", "/api/keywords/tracked/{keyword_id}"),
@@ -65,6 +65,39 @@ def operations():
 @pytest.mark.parametrize("method,path", EXPECTED_OPERATIONS)
 def test_protected_operation_is_still_registered(operations, method, path):
     assert (method, path) in operations
+
+
+def test_hitl_openapi_requires_bearer_and_exact_command_references():
+    from services.api_gateway.main import app
+
+    spec = app.openapi()
+    components = spec["components"]
+    bearer = components["securitySchemes"]["HTTPBearer"]
+    assert (bearer["type"], bearer["scheme"]) == ("http", "bearer")
+    task = "/api/hitl/tasks/{task_id}"
+    execution = task + "/executions/{operation_id}"
+    decision = {"approval_id", "recommendation_version_id", "content_hash"}
+    for path, required, optional in (
+        (task + "/approve", decision, {"comment"}),
+        (task + "/reject", decision, {"comment"}),
+        (task + "/revoke", decision, {"comment"}),
+        (task + "/apply", decision | {"task_id", "operation_id"}, set()),
+        (execution + "/rollback", {"operation_id", "reason"}, set()),
+    ):
+        operation = spec["paths"][path]["post"]
+        assert operation["security"] == [{"HTTPBearer": []}]
+        body = operation["requestBody"]
+        assert body["required"] is True
+        ref = body["content"]["application/json"]["schema"]["$ref"]
+        schema = components["schemas"][ref.removeprefix("#/components/schemas/")]
+        assert schema["additionalProperties"] is False
+        assert set(schema["required"]) == required
+        assert set(schema["properties"]) == required | optional
+    for method, path in (("get", task), ("get", task + "/history"), ("get", execution),
+                         ("post", execution + "/cancel")):
+        operation = spec["paths"][path][method]
+        assert operation["security"] == [{"HTTPBearer": []}]
+        assert "requestBody" not in operation
 
 
 def test_protected_routes_are_split_by_domain():

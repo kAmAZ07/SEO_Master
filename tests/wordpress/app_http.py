@@ -54,6 +54,14 @@ def target(project_id,binding=None):
             await asyncio.Event().wait()
         return receipt
     client.apply=interrupted
+    status=client.status
+    async def status_interrupted(record):
+        receipt=await status(record)
+        if Path('/tmp/hold-status').exists():
+            Path('/tmp/status-received').write_text(record['operation_id'])
+            await asyncio.Event().wait()
+        return receipt
+    client.status=status_interrupted
     preflight=client.preflight
     async def snapshot_interrupted(version):
         snapshot=await preflight(version)
@@ -416,6 +424,7 @@ def run_apps(wp: NativeWordPress) -> None:
                         assert journal['record'] == frozen
                         assert datetime.fromisoformat(journal['recovery']['next_attempt_at']) - datetime.fromisoformat(
                             attempts[0]['completed_at']) == timedelta(seconds=10)
+                        wp.run('exec', client_name, 'touch', '/tmp/hold-status')
                         break
                     assert journal['state'] in {'applying', 'outcome_unknown'}
                     time.sleep(.25)
@@ -423,7 +432,27 @@ def run_apps(wp: NativeWordPress) -> None:
                     raise AssertionError('status lookup did not record the real CMS outage')
             finally:
                 wp.run('unpause', container['Id'])
-            for _ in range(110):
+            # Kill the actual recovery worker after a validated status response,
+            # before its lease can be settled in Management.
+            deadline = time.monotonic() + 50
+            while time.monotonic() < deadline:
+                marker = wp.run('exec', client_name, 'sh', '-c',
+                                'if test -f /tmp/status-received; then cat /tmp/status-received; fi').strip()
+                if marker == operation_id:
+                    break
+                time.sleep(.5)
+            else:
+                raise AssertionError('recovery worker never received the committed status')
+            wp.run('kill', client_name)
+            interrupted = database.scalar('SELECT metadata FROM public.management_changelog WHERE id=:id', id=operation_id)
+            assert interrupted['state'] == 'outcome_unknown' and interrupted.get('receipt') is None
+            assert interrupted['record'] == frozen
+            lease = interrupted['recovery']['attempts'][-1]
+            assert lease['status'] == 'pending' and lease['number'] == 2
+            assert apply_requests() == initial_apply_requests + 1
+            wp.run('start', client_name)
+            # Real 60s lease expiry and 60s backoff, without changing DB clocks.
+            for _ in range(185):
                 if database.scalar("SELECT metadata->>'state' FROM public.management_changelog WHERE id=:id", id=references["operation_id"]) == "verified":
                     break
                 time.sleep(1)
@@ -432,7 +461,9 @@ def run_apps(wp: NativeWordPress) -> None:
             assert database.scalar("SELECT metadata->'record' FROM public.management_changelog WHERE id=:id", id=references["operation_id"]) == frozen
             recovery = database.scalar("SELECT metadata->'recovery' FROM public.management_changelog WHERE id=:id", id=operation_id)
             assert [(attempt['status'], attempt['error_code']) for attempt in recovery['attempts']] == [
-                ('failed', 'cms_unavailable'), ('succeeded', None)]
+                ('failed', 'cms_unavailable'), ('lease_expired', 'lease_expired'), ('succeeded', None)]
+            assert recovery['attempts'][1]['lease_id'] == lease['lease_id']
+            assert recovery['attempts'][2]['lease_id'] != lease['lease_id']
             database.run("UPDATE public.users SET is_active=true WHERE id=:id", id=actor)
             result = request(api, "POST", f"/api/hitl/tasks/{task_id}/apply", token=token, body=references)
             assert result["state"] == "verified" and title() == "Мастерская зимней обуви"
@@ -441,7 +472,7 @@ def run_apps(wp: NativeWordPress) -> None:
             assert count.strip() == "1"
             assert request(api, "POST", f"/api/hitl/tasks/{task_id}/apply", token=token, body=references) == result
             assert apply_requests() == initial_apply_requests + 1
-            print('PASS AR-13: real WordPress outage recorded without receipt; status recovery after unpause, one actual apply request and one CMS ledger entry.')
+            print('PASS AR-13: real WordPress outage, recovery worker SIGKILL after status, expired lease, one apply and one ledger entry.')
             assert database.scalar("SELECT count(*) FROM public.management_changelog WHERE source='hitl_executor_v1' AND id=:id", id=references["operation_id"]) == 1
             assert database.scalar("SELECT count(*) FROM public.management_changelog WHERE source='hitl_executor_v1'") == 2
             # Explicit rollback suffers a real Client SIGKILL after CMS commit too.

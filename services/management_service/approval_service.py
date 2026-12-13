@@ -1,6 +1,7 @@
 """Authoritative, transactional HITL decisions. Publication is a separate command."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from typing import Any, Callable, Literal, Mapping, Protocol, cast
 from uuid import UUID
 import uuid
@@ -12,12 +13,12 @@ from services.management_service.approval_policy import (
     ApprovalError, DecisionRecord, DecisionRequest, UserActor, make_record, record_state,
 )
 from services.management_service.approval_ledger import append_history, snapshot_hash
-from services.management_service.models import HITLApproval, HITLHistory, HITLStatus, Task, TaskStatus
+from services.management_service.models import HITLApproval, HITLHistory, HITLStatus, Task, TaskStatus, TaskType
 from services.management_service.proposal_handoff import (
-    ProposalHandoffError, audit_proposal_request, proposal_result, version_diff,
+    ProposalHandoffError, audit_page, audit_proposal_request, proposal_result, version_diff,
 )
 from services.semantic_service.proposals.model import RecommendationVersion, compute_content_hash
-from services.semantic_service.proposals.validators import canonical_url
+from services.semantic_service.proposals.validators import canonical_url, validate_version
 from shared.projects.roles import Permission, has_permission
 from shared.projects.scope import ScopeError, parse_scope
 from shared.schema_state import require_producer_barrier
@@ -26,6 +27,7 @@ from shared.schema_state import require_producer_barrier
 # Instance attributes of the legacy Column-based models. Keep the ORM definitions
 # unchanged; these narrow views prevent treating instance values as Column objects.
 class TaskRow(Protocol):
+    task_type: TaskType
     id: UUID
     project_id: UUID
     url: str
@@ -225,30 +227,31 @@ class ApprovalService:
             raise ApprovalError("approval_scope_invalid") from None
         if scope["status"] != "active" or not project_scope.contains(version.target.url):
             raise ApprovalError("approval_scope_invalid")
-        latest = self.db.execute(text(
-            "SELECT version_id, content_hash, payload FROM semantic_schema.recommendation_versions "
-            "WHERE project_id = :project_id AND target_url = :target_url AND operation_type = :operation "
-            "ORDER BY version DESC LIMIT 1"
-        ), {"project_id": version.project_id, "target_url": version.target.url,
-            "operation": version.operation_type.value}).mappings().first()
+        if version.execution_mode.value == "managed":
+            required = {"h1": TaskType.UPDATE_CONTENT, "internal_link": TaskType.ADD_INTERNAL_LINKS}
+            if version.operation_type.value in required and task.task_type != required[version.operation_type.value]:
+                raise ApprovalError("wordpress_task_type_mismatch")
+        latest = self.latest_version(version.project_id, version.target.url, version.operation_type.value)
         if (latest is None or latest["version_id"] != version.version_id
                 or latest["content_hash"] != version.content_hash
                 or latest["payload"] != version.model_dump(mode="json")):
             raise ApprovalError("approval_version_invalidated")
-        evidence = self.db.execute(text(
-            "SELECT r.audit_id, r.project_id, r.mode, r.status, page.value AS page "
-            "FROM audit_schema.crawl_results r "
-            "CROSS JOIN LATERAL jsonb_array_elements(r.pages) AS page(value) "
-            "WHERE r.project_id = :project_id AND r.mode = 'full' AND r.status = 'completed' "
-            "AND page.value->>'url' = :target_url "
-            "ORDER BY r.crawled_at DESC, r.audit_id DESC LIMIT 1"
-        ), {"project_id": version.project_id, "target_url": version.target.url}).mappings().first()
-        if evidence is None:
-            raise ApprovalError("approval_evidence_invalidated")
+        crawl = self.latest_audit_page(version.project_id, version.target.url)
         try:
+            if version.operation_type.value == "internal_link":
+                if version.execution_mode.value != "managed":
+                    raise ApprovalError("write_unsupported")
+                envelope, _ = audit_page(crawl, project_id=version.project_id, url=task.url)
+                if (validate_version(version) or len(version.evidence) != 1
+                        or version.evidence[0].evidence_id != envelope["evidence_id"]
+                        or version.evidence[0].sha256 != envelope["content_hash"]):
+                    raise ApprovalError("approval_evidence_invalidated")
+                destination = json.loads(version.changes[0].after or "{}").get("target_url")
+                if not isinstance(destination, str) or not project_scope.contains(destination):
+                    raise ApprovalError("approval_scope_invalid")
+                return version
             request = audit_proposal_request(
-                {k: evidence[k] for k in ("audit_id", "project_id", "mode", "status")}
-                | {"pages": [evidence["page"]]}, project_id=version.project_id,
+                crawl, project_id=version.project_id,
                 task_id=str(task.id), url=task.url, operation=version.operation_type.value,
             )
             # Preserve the reviewed entity binding; fresh page facts/evidence still come only from Audit.
@@ -259,6 +262,27 @@ class ApprovalService:
         except ProposalHandoffError:
             raise ApprovalError("approval_evidence_invalidated") from None
         return version
+
+    def latest_version(self, project_id: str, url: str, operation: str) -> Mapping[str, Any] | None:
+        row = self.db.execute(text(
+            "SELECT version_id, content_hash, payload FROM semantic_schema.recommendation_versions "
+            "WHERE project_id = :project_id AND target_url = :target_url AND operation_type = :operation "
+            "ORDER BY version DESC LIMIT 1"
+        ), {"project_id": project_id, "target_url": url, "operation": operation}).mappings().first()
+        return dict(row) if row is not None else None
+
+    def latest_audit_page(self, project_id: str, url: str) -> dict[str, Any]:
+        evidence = self.db.execute(text(
+            "SELECT r.audit_id, r.project_id, r.mode, r.status, page.value AS page "
+            "FROM audit_schema.crawl_results r "
+            "CROSS JOIN LATERAL jsonb_array_elements(r.pages) AS page(value) "
+            "WHERE r.project_id = :project_id AND r.mode = 'full' AND r.status = 'completed' "
+            "AND page.value->>'url' = :target_url "
+            "ORDER BY r.crawled_at DESC, r.audit_id DESC LIMIT 1"
+        ), {"project_id": project_id, "target_url": url}).mappings().first()
+        if evidence is None:
+            raise ApprovalError("approval_evidence_invalidated")
+        return {k: evidence[k] for k in ("audit_id", "project_id", "mode", "status")} | {"pages": [evidence["page"]]}
 
     def authorization_status(self, approval: ApprovalRow, task: TaskRow, actor: UserActor) -> str:
         scope = self._scope(str(task.project_id), actor, Permission.READ)

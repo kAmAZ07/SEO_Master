@@ -224,6 +224,7 @@ export const rollbackOperation = async (taskId: string, originalId: string, oper
 }
 
 const isHash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const cmsFields = ['title', 'description', 'jsonld', 'h1', 'internal_link']
 
 export const fetchOperation = async (expected: HITLOperationContext, operationId: string, signal?: AbortSignal): Promise<HITLOperation> => {
   const response = await api.get(`/hitl/tasks/${encodeURIComponent(expected.taskId)}/executions/${encodeURIComponent(operationId)}`, { signal })
@@ -256,7 +257,7 @@ export const fetchOperation = async (expected: HITLOperationContext, operationId
         raw.before_digest !== command.before_digest || raw.after_digest !== command.expected_after_digest ||
         (raw.outcome !== 'applied_unverified' && raw.outcome !== 'rollback_applied_unverified' && raw.outcome !== 'no_op') ||
         typeof raw.applied_at !== 'string' || !Number.isFinite(Date.parse(raw.applied_at)) ||
-        !Array.isArray(raw.applied_fields) || !raw.applied_fields.every((field: unknown) => typeof field === 'string' && ['title', 'description', 'jsonld'].includes(field))) {
+        !Array.isArray(raw.applied_fields) || !raw.applied_fields.every((field: unknown) => typeof field === 'string' && cmsFields.includes(field))) {
       throw new Error('operation_receipt_invalid')
     }
     receipt = { receiptId: raw.receipt_id, operationId, outcome: raw.outcome, appliedAt: raw.applied_at,
@@ -286,7 +287,10 @@ export const fetchOperation = async (expected: HITLOperationContext, operationId
         checks.length < 2 || checks.length > 4 || checks.filter(check => check.field === 'http').length !== 1 ||
         fields.size !== checks.length || checks.some(check => !fields.has(check.field)) ||
         new Set(checks.map(check => check.field)).size !== checks.length ||
-        checks.some(check => check.matches !== true || !['http', 'title', 'description', 'jsonld'].includes(asString(check.field)))) {
+        ['h1', 'internal_link'].some(field => (fields.has(field) || receipt?.appliedFields.includes(field)) &&
+          (fields.size !== 2 || !fields.has(field) || receipt?.appliedFields.length !== 1 ||
+            receipt.appliedFields[0] !== field || asObject(observation.facts).managed_field !== field)) ||
+        checks.some(check => check.matches !== true || !['http', ...cmsFields].includes(asString(check.field)))) {
       throw new Error('operation_evidence_invalid')
     }
   }

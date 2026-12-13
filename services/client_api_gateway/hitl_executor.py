@@ -17,6 +17,7 @@ from services.client_api_gateway.wordpress_v2 import WordPressV2
 from shared.hitl_execution import ExecutionError, ExecutionRequest, PreparationError, RecoveryError, RecoveryReport, UUID_PATTERN, WordPressBinding, canonical
 from shared.cms_http import CMSHttpClient
 from shared.hitl_rollback import RollbackRequest
+from shared.hitl_verification import block_matches
 from services.client_api_gateway.public_verifier import PublicPageReader, PublicReadError
 
 CONFIRMED_STATES = frozenset({"applied_unverified", "no_op", "verifying", "verified", "verification_failed",
@@ -141,13 +142,21 @@ class HITLExecutor:
         try:
             binding = WordPressBinding.model_validate(record["binding"]) if "binding" in record else None
             target = self.target_factory(record["project_id"], binding)
-            current = await target.preflight(record["version"])
+            if record.get("operation_type") == "rollback" and record["version"].get("operation_type") == "internal_link":
+                current = await target.preflight(record["version"], reverse_link=True)
+            else:
+                current = await target.preflight(record["version"])
             if operation.get("prepared", True) and current != record["before"]:
                 raise ExecutionError("cms_precondition_conflict")
             public_baseline = None
             if record.get("operation_type", "apply") == "apply" and not operation.get("public_baseline"):
                 try:
-                    observed = await self.public_reader.read(record["version"]["target"]["url"])
+                    if record["version"].get("operation_type") in {"h1", "internal_link"}:
+                        observed = await self.public_reader.read_version(record["version"])
+                        if not block_matches(record["version"], observed.facts, original=True):
+                            raise ExecutionError("cms_precondition_conflict")
+                    else:
+                        observed = await self.public_reader.read(record["version"]["target"]["url"])
                 except PublicReadError:
                     raise ExecutionError("public_baseline_unavailable") from None
                 if observed.status != 200 or observed.facts is None:

@@ -13,10 +13,10 @@ from services.client_api_gateway.auth.access_control import require_patch_ip_whi
 from services.client_api_gateway.config import is_development, settings
 from services.client_api_gateway.db import get_db, init_db
 from services.client_api_gateway.db.models import DeploymentLog
-from services.client_api_gateway.hitl_executor import HITLExecutor
+from services.client_api_gateway.hitl_executor import HITLExecutor, wordpress_target
 from services.client_api_gateway import recovery
 from services.client_api_gateway import tilda_worker
-from shared.hitl_execution import ExecutionError, ExecutionRequest
+from shared.hitl_execution import BlockInspection, ExecutionError, ExecutionRequest
 from shared.hitl_rollback import RollbackRequest
 from services.client_api_gateway.routes import (
     health_router,
@@ -106,6 +106,15 @@ app.include_router(health_router)
 app.include_router(patch_router)
 app.include_router(key_management_router)
 app.include_router(tilda_webhook_router)
+
+
+@app.post('/internal/wordpress/block-preview')
+async def inspect_block(payload: BlockInspection, _auth: None = Depends(_require_internal_api_key)) -> dict[str, Any]:
+    try:
+        target = wordpress_target(payload.project_id)
+        return await target.inspect_block(payload)
+    except ExecutionError as exc:
+        raise HTTPException(409, "wordpress_block_manual_required") from exc
 
 
 @app.post('/internal/executions')

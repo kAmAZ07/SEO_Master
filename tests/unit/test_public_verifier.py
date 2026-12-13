@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from services.client_api_gateway.public_verifier import PublicHTML, PublicPageReader, PublicReadError, evaluate_public
-from shared.hitl_verification import PublicObservation
+from shared.hitl_verification import PublicObservation, block_matches
 from shared.netpolicy import FetchResult, NetPolicy, SafeHttpClient
 
 URL = "https://example.com/page"
@@ -16,11 +16,38 @@ MANAGED = '<h1 class="wp-block-heading seo-master-managed-h1">A &amp; B</h1>'
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("inner,extra,original,match", [
+    ("Catalog", "", True, True),
+    ("Catalog", '<a href="https://example.com/products">Nav</a>', True, False),
+    ('<a href="https://example.com/products">Catalog</a>', "", False, True),
+    ('<a href="https://example.com/products">Catalog</a>', "", True, False),
+    ('<a href="https://example.com/products">Other</a>', "", False, False),
+    ('<a href="https://other.example/products">Catalog</a>', "", False, False),
+    ('<a href="https://example.com/products">Catalog</a>', '<a href="https://example.com/products">Nav</a>', False, False),
+    ("Catalog", '<p class="seo-master-managed-link">Catalog</p>', True, False),
+    ('<a hidden href="https://example.com/products">Catalog</a>', "", False, False),
+])
+async def test_public_link_needs_exact_marker_anchor_and_destination(inner, extra, original, match):
+    body = f'<head></head><body>{extra}<p class="seo-master-managed-link">{inner}</p></body>'.encode()
+    http = SimpleNamespace(policy=NetPolicy(), fetch=AsyncMock(return_value=FetchResult(
+        URL, URL, 200, {"content-type": "text/html"}, body, [], "8.8.8.8", .1)))
+    version = {"target": {"url": URL}, "operation_type": "internal_link", "changes": [{
+        "mode": "set", "cms_field": "internal_link", "path": "body.internal_link:1",
+        "after": '{"anchor":"Catalog","position":"body","target_url":"https://example.com/products"}'}]}
+    observed = await PublicPageReader(http=http, clock=lambda: NOW).read_version(version)
+    restored = PublicObservation.model_validate_json(observed.model_dump_json())
+    assert block_matches(version, restored.facts, original=original) is match
+    assert not block_matches({**version, "operation_type": "h1"}, restored.facts, original=original)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("markup,allowed", [
     ("<h1>Theme title</h1>" + MANAGED, True),
     ("<h1>A &amp; B</h1>", False),
     (MANAGED + MANAGED, False),
     ("<template>" + MANAGED + "</template>", False),
+    ("<textarea>" + MANAGED + "</textarea>", False),
+    (MANAGED + "<textarea>Comment</textarea>", True),
     (MANAGED.replace("<h1 ", "<h1 hidden "), False),
     (MANAGED.replace("A &amp; B", "<em>A &amp; B</em>"), False),
     (MANAGED.replace("A &amp; B", "Old"), False),

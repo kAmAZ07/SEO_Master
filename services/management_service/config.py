@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = 'http://localhost:3000,http://localhost:5173'
 
     INTERNAL_API_KEY: str
+    BLOCK_PROPOSAL_KEY: str = ""
     EXECUTOR_API_KEY: str | None = None
     DOMAIN_VERIFICATION_FRESH_DAYS: int = Field(default=30, ge=1, le=365)
     VERIFICATION_DEADLINE_SECONDS: int = Field(default=300, ge=30, le=3600)

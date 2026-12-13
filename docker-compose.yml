@@ -122,6 +122,7 @@ services:
     build: {context: ., dockerfile: services/semantic_service/Dockerfile}
     environment:
       SEMANTIC_PORT: 8002
+      SEMANTIC_BLOCK_PROPOSAL_KEY: ${BLOCK_PROPOSAL_KEY:?bootstrap required}
       SEMANTIC_DATABASE_URL: postgresql+asyncpg://seo_runtime:${RUNTIME_DATABASE_PASSWORD:?bootstrap required}@postgres:5432/seo_local
       SEMANTIC_AUTO_CREATE_TABLES: 'false'
       SEMANTIC_REDIS_URL: redis://:${REDIS_PASSWORD:?bootstrap required}@redis:6379/0
@@ -185,6 +186,7 @@ services:
       dockerfile: services/management_service/Dockerfile
     environment:
       <<: *management-environment
+      BLOCK_PROPOSAL_KEY: ${BLOCK_PROPOSAL_KEY:?bootstrap required}
       EXECUTOR_API_KEY: ${MANAGEMENT_EXECUTOR_API_KEY:?bootstrap required}
     depends_on:
       <<: *infrastructure-ready

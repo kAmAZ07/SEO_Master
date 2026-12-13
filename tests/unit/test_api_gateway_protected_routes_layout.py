@@ -78,6 +78,8 @@ def test_hitl_openapi_requires_bearer_and_exact_command_references():
     execution = task + "/executions/{operation_id}"
     decision = {"approval_id", "recommendation_version_id", "content_hash"}
     for path, required, optional in (
+        ("/api/projects/{project_id}/tasks/{task_id}/wordpress-preview",
+         {"field", "text", "entity_kind", "entity_id"}, {"destination_url", "destination_id"}),
         (task + "/approve", decision, {"comment"}),
         (task + "/reject", decision, {"comment"}),
         (task + "/revoke", decision, {"comment"}),

@@ -1,4 +1,5 @@
 from typing import Any, Dict, Optional
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -12,7 +13,7 @@ from database.models import (
 )
 from services.api_gateway.config import settings
 from shared.projects.roles import Permission
-from shared.hitl_execution import ExecutionRequest
+from shared.hitl_execution import BlockDraft, BlockPending, ExecutionRequest
 from shared.hitl_rollback import RollbackRequest
 from services.management_service.priority_policy import PriorityChange
 from services.api_gateway.auth import (
@@ -59,6 +60,18 @@ async def _hitl_json(method: str, path: str, request: Request, *, params=None, p
         detail = data.get("detail", "hitl_request_failed") if isinstance(data, dict) else "hitl_request_failed"
         raise HTTPException(response.status_code, detail)
     return data
+
+
+@router.post("/projects/{project_id}/tasks/{task_id}/wordpress-preview", response_model=BlockPending)
+async def wordpress_preview(project_id: UUID, task_id: UUID, body: BlockDraft, request: Request,
+                            current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _get_owned_project(str(project_id), current_user, db, permission=Permission.MANAGE)
+    data = await _hitl_json("POST", f"/internal/projects/{project_id}/tasks/{task_id}/wordpress-preview",
+                            request, payload=body.model_dump(), timeout=50)
+    try:
+        return BlockPending.model_validate(data)
+    except ValueError:
+        raise HTTPException(502, "hitl_service_invalid_response") from None
 
 
 @router.post("/hitl/tasks/{task_id}/apply")

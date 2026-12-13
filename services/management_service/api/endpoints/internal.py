@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, UUID4, model_validator
@@ -10,6 +11,8 @@ from services.management_service.canonical_projects import project_exists as can
 from services.management_service.approval_identity import authenticated_actor, require_service_identity
 from services.management_service.approval_policy import ApprovalError, UserActor
 from services.management_service.approval_service import ApprovalService
+from services.management_service.block_proposals import prepare_block
+from shared.hitl_execution import BlockDraft
 from services.management_service.task_access import accessible_task, check_target, require_editable
 from shared.projects.roles import Permission
 from services.management_service.db.session import get_db
@@ -20,6 +23,16 @@ from services.management_service.tasks.orchestration_tasks import (
 from services.semantic_service.proposals.facts import ProposalRequest
 
 router = APIRouter(dependencies=[Depends(require_service_identity)])
+
+
+@router.post("/projects/{project_id}/tasks/{task_id}/wordpress-preview")
+async def wordpress_preview(project_id: UUID, task_id: UUID, payload: BlockDraft,
+                            actor: UserActor = Depends(authenticated_actor),
+                            db: Session = Depends(get_db)) -> dict[str, str]:
+    try:
+        return await prepare_block(db, actor, str(project_id), str(task_id), payload)
+    except ApprovalError as exc:
+        raise HTTPException(exc.http_status, exc.code) from exc
 
 
 class OptimizationRunRequest(BaseModel):

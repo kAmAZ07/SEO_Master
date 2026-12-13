@@ -25,11 +25,8 @@ class ProposalResult:
     needs_input: dict[str, Any] | None = None
 
 
-def audit_proposal_request(crawl: dict[str, Any], *, project_id: str, task_id: str,
-                          url: str, requested: object = None, operation: str | None = None) -> ProposalRequest:
+def audit_page(crawl: dict[str, Any], *, project_id: str, url: str) -> tuple[dict[str, Any], PageFacts]:
     """Use only the exact page of the persisted, completed, project-scoped audit."""
-    if requested is not None and operation is not None:
-        raise ProposalHandoffError("proposal_request_invalid")
     if crawl.get("project_id") != project_id or crawl.get("mode") != "full":
         raise ProposalHandoffError("proposal_scope_mismatch")
     if crawl.get("status") != "completed" or not crawl.get("audit_id"):
@@ -52,15 +49,24 @@ def audit_proposal_request(crawl: dict[str, Any], *, project_id: str, task_id: s
             or canonical_url(str(snapshot.get("url", ""))) != target
             or canonical_url(str(snapshot.get("final_url", ""))) != target):
         raise ProposalHandoffError("proposal_scope_mismatch")
+    try:
+        return envelope, PageFacts.model_validate(snapshot.get("facts"))
+    except ValidationError:
+        raise ProposalHandoffError("proposal_evidence_required") from None
+
+
+def audit_proposal_request(crawl: dict[str, Any], *, project_id: str, task_id: str,
+                          url: str, requested: object = None, operation: str | None = None) -> ProposalRequest:
+    if requested is not None and operation is not None:
+        raise ProposalHandoffError("proposal_request_invalid")
+    envelope, facts = audit_page(crawl, project_id=project_id, url=url)
+    target = canonical_url(url)
+    snapshot = envelope["snapshot"]
     selection = bound_request(requested, project_id=project_id, task_id=task_id, url=url) if requested is not None else None
     codes = [f["code"] for f in crawl.get("findings", [])
              if isinstance(f, dict) and isinstance(f.get("code"), str)
              and isinstance(f.get("details"), dict)
              and canonical_url(str(f["details"].get("url", ""))) == target]
-    try:
-        facts = PageFacts.model_validate(snapshot.get("facts"))
-    except ValidationError:
-        raise ProposalHandoffError("proposal_evidence_required") from None
     payload: dict[str, Any] = {
         "project_id": project_id, "task_id": task_id, "target_url": target,
         "facts": facts.model_dump(),

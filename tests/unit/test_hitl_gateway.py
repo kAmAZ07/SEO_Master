@@ -53,6 +53,9 @@ def stand(tmp_path, monkeypatch):
 
     def respond(request):
         calls.append(request)
+        if request.url.path.endswith("/wordpress-preview"):
+            return httpx.Response(200, json={"status": "pending", "approval_id": APPROVAL_ID,
+                "recommendation_version_id": VERSION_ID, "content_hash": "a" * 64})
         if request.url.path.startswith("/internal/executions/"):
             return httpx.Response(200, json={"state": "cancelled" if request.method == "POST" else "queued", "record": {"task_id": TASK_ID, "project_id": PROJECT_ID}})
         if request.url.path.endswith("/history"):
@@ -68,6 +71,24 @@ def stand(tmp_path, monkeypatch):
     monkeypatch.setattr(hitl_routes.settings, "CLIENT_EXECUTION_API_KEY", "e" * 32)
     with TestClient(app) as client:
         yield client, maker, calls
+
+
+def test_block_preview_is_scoped_and_never_accepts_cms_authority_from_browser(stand):
+    client, _, calls = stand
+    path = f"/api/projects/{VERSION_ID}/tasks/{TASK_ID}/wordpress-preview"
+    draft = {"entity_id": 8, "entity_kind": "page", "field": "h1", "text": "Winter catalog"}
+    headers = {"X-User": BOB, "Authorization": "Bearer session"}
+    assert client.post(path, json=draft).status_code == 404
+    assert client.post(path.replace(VERSION_ID, PROJECT_ID), json=draft).status_code in (403, 404)
+    for edit in ({"before": "other"}, {"content_hash": "0"*64}, {"target_url": "https://other.test/"},
+                 {"field": "internal_link"}, {"text": "<script>"}, {"entity_id": True}):
+        assert client.post(path, json={**draft, **edit}, headers=headers).status_code == 422
+    assert not calls
+    response = client.post(path, json=draft, headers=headers)
+    assert response.status_code == 200 and response.json()["status"] == "pending"
+    assert len(calls) == 1 and calls[0].url.path == path.replace("/api/", "/internal/")
+    assert calls[0].headers["authorization"] == "Bearer session"
+    assert "x-block-proposal-key" not in calls[0].headers
 
 
 def command():

@@ -9,7 +9,7 @@ import time
 from typing import Any, NamedTuple
 
 from shared.cms_http import CMSHttpClient
-from shared.hitl_execution import ExecutionError, WordPressBinding, canonical, digest, snapshot, validate_receipt
+from shared.hitl_execution import BlockInspection, ExecutionError, WordPressBinding, canonical, digest, snapshot, validate_receipt
 from shared.projects.scope import parse_scope
 
 
@@ -84,7 +84,7 @@ class WordPressV2:
             raise ExecutionError(f"cms_request_rejected:{status}:{safe_code}")
         return decode(response)
 
-    async def preflight(self, version: dict[str, Any]) -> dict[str, Any]:
+    async def preflight(self, version: dict[str, Any], *, reverse_link: bool = False) -> dict[str, Any]:
         target = version["target"]
         entity = target.get("entity")
         if (not isinstance(entity, dict) or entity.get("kind") not in {"post", "page"}
@@ -107,6 +107,24 @@ class WordPressV2:
         if (status != 200 or not isinstance(public.get("id"), int) or isinstance(public.get("id"), bool) or public["id"] != int(entity["id"])
                 or public.get("link") != target["url"] or public.get("status") != "publish" or public.get("type") != entity["kind"]):
             raise ExecutionError("cms_target_url_mismatch")
+        if version.get("execution_mode") == "managed" and version.get("operation_type") in {"h1", "internal_link"}:
+            blocks = [p for p in version["preconditions"] if p["kind"] == "wordpress_block_v1"]
+            if len(blocks) != 1 or blocks[0]["site_id"] != self.binding.site_id:
+                raise ExecutionError("cms_precondition_conflict")
+            field = version["operation_type"]
+            if field == "h1":
+                heading = await self.heading_snapshot(int(entity["id"]), target["url"])
+                content_hash = heading.post_content_sha256
+                state = {"state": "value", "value": heading.heading}
+            else:
+                value = version["changes"][0]["after"]
+                link = json.loads(value)
+                preview = await self.link_dry_run(int(entity["id"]), target["url"], blocks[0]["destination_id"],
+                                                  link["target_url"], link["anchor"], reverse=reverse_link)
+                content_hash = preview.post_content_sha256
+                state = {"state": "value", "value": value} if reverse_link else {"state": "missing"}
+            return snapshot({"entity_id": int(entity["id"]), "post_type": entity["kind"], "post_status": "publish",
+                             "fields": {field: state}, "post_content_sha256": content_hash})
         result = await self.call("/seo-master/v2/snapshot", {"project_id": self.project_id,
                                  "site_id": self.binding.site_id, "entity_id": int(entity["id"])})
         before = snapshot(result.get("snapshot"))
@@ -115,7 +133,7 @@ class WordPressV2:
         return before
 
     async def link_dry_run(self, entity_id: int, target_url: str, destination_id: int,
-                           destination_url: str, anchor: str) -> LinkDryRun:
+                           destination_url: str, anchor: str, *, reverse: bool = False) -> LinkDryRun:
         scope = parse_scope(self.binding.base_url)
         if (any(not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 2147483647
                 for value in (entity_id, destination_id))
@@ -127,6 +145,8 @@ class WordPressV2:
         payload = {"project_id": self.project_id, "site_id": self.binding.site_id, "entity_id": entity_id,
                    "target_url": target_url, "destination_id": destination_id, "destination_url": destination_url,
                    "anchor": anchor, "challenge": secrets.token_hex(32)}
+        if reverse:
+            payload["reverse"] = True
         result = await self.call("/seo-master/v2/target-bound/link-dry-run", payload)
         expected = {**payload, "protocol": "seo-master/v2", "kind": "link_dry_run_v1", "key_id": self.binding.key_id}
         before, after = result.get("post_content_sha256"), result.get("expected_post_content_sha256")
@@ -137,6 +157,21 @@ class WordPressV2:
             raise ExecutionError("cms_link_dry_run_invalid")
         verify_signed(result, self.receipt_secret)
         return LinkDryRun(before, after)
+
+    async def inspect_block(self, payload: BlockInspection) -> dict[str, Any]:
+        before = None
+        if payload.field == "h1":
+            view = await self.heading_snapshot(payload.entity_id, payload.target_url)
+            preview = await self.heading_dry_run(payload.entity_id, payload.target_url, view, payload.text)
+            before = view.heading
+            start, end = view.post_content_sha256, preview.after.post_content_sha256
+        else:
+            if payload.destination_id is None or payload.destination_url is None:
+                raise ExecutionError("invalid_block_target")
+            start, end = await self.link_dry_run(payload.entity_id, payload.target_url,
+                payload.destination_id, payload.destination_url, payload.text)
+        return {"before": before, "site_id": self.binding.site_id, "post_content_sha256": start,
+                "expected_post_content_sha256": end}
 
     async def heading_snapshot(self, entity_id: int, target_url: str) -> HeadingSnapshot:
         before, _ = await self._request_heading_view(entity_id, target_url)

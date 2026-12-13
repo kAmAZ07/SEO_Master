@@ -1,19 +1,29 @@
 """Restore the synthetic HTTP fixture into its own networkless PostgreSQL."""
 
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
 import secrets
 import time
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+from cryptography.fernet import Fernet
 
 from services.project_integrations.credentials_vault import CredentialsVault
 from services.management_service.execution_service import CMS_WRITE_QUARANTINE_SCHEMA
-from shared.hitl_execution import validate_receipt
+from shared.hitl_execution import ExecutionError, validate_receipt
+from shared.page_evidence import verify_evidence
+from shared.recovery_archive import ArchiveError, open_archive, seal_archive
+from shared.schema_state import CORE_HEAD, MANAGEMENT_HEAD
 from tests.wordpress.native import POSTGRES, NativeWordPress
 
 
 RESTORE_DB = 'restore_fixture'
 CHECKED_TABLES = (
+    'public.alembic_version', 'public.management_alembic_version', 'public.users',
+    'audit_schema.workspaces', 'audit_schema.domain_authorizations',
     'audit_schema.projects', 'audit_schema.workspace_members', 'audit_schema.crawl_results',
     'audit_schema.project_integrations', 'semantic_schema.recommendation_versions',
     'public.tasks', 'public.hitl_approvals', 'public.hitl_history', 'public.management_changelog',
@@ -52,10 +62,31 @@ def check_restore(wp: NativeWordPress, source_db: str, *, master_key: str, expec
 
     # Stop writers before check_restore. Measure backup and recovery separately.
     backup_started = time.monotonic()
+    captured = datetime.now(timezone.utc)
+    for table, head in (('alembic_version', CORE_HEAD), ('management_alembic_version', MANAGEMENT_HEAD)):
+        assert wp.run('exec', source_name, 'psql', '-XAt', '-U', 'postgres', '-d', source_db,
+                      '-c', f'SELECT version_num FROM public.{table}').strip() == head
     dump = wp.run('exec', source_name, 'pg_dump', '-U', 'postgres', '-d', source_db,
                   '--no-owner', '--no-privileges', '--encoding=UTF8', timeout=40)
     assert expected_source_key not in dump and master_key not in dump
-    restore_started = time.monotonic()
+    historical, rotated = Fernet.generate_key(), Fernet.generate_key()
+    archive = seal_archive(dump.encode(), snapshot=captured, key_id='backup-v1', key=historical)
+    pin = sha256(archive).hexdigest()
+    del dump
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / 'fixture.enc'
+        path.write_bytes(archive)
+        del archive
+        try:
+            open_archive(path.read_bytes(), expected_sha256=pin, keys={'backup-v2': rotated})
+        except ArchiveError:
+            pass
+        else:
+            raise AssertionError('missing historical backup key accepted')
+        restore_started = time.monotonic()
+        recovered = open_archive(path.read_bytes(), expected_sha256=pin,
+                                 keys={'backup-v1': historical, 'backup-v2': rotated})
+        assert recovered.snapshot == captured
     target = wp.owner + '-restore-pg'
     start_restore_target(wp, target)
     config = json.loads(wp.run('inspect', target))[0]
@@ -88,7 +119,7 @@ def check_restore(wp: NativeWordPress, source_db: str, *, master_key: str, expec
     assert query(target, RESTORE_DB, "SELECT to_regclass('public.management_changelog') IS NULL") == 't'
     before = snapshot(source_name, source_db)
     assert all(count > 0 for count, _ in before.values())
-    restore_sql = dump + f'\nCREATE SCHEMA IF NOT EXISTS {CMS_WRITE_QUARANTINE_SCHEMA};\n'
+    restore_sql = recovered.data.decode() + f'\nCREATE SCHEMA IF NOT EXISTS {CMS_WRITE_QUARANTINE_SCHEMA};\n'
     wp.run('exec', '-i', target, 'psql', '-Xq', '--single-transaction', '-v', 'ON_ERROR_STOP=1',
            '-U', 'postgres', '-d', RESTORE_DB, stdin=restore_sql, timeout=50)
     assert query(target, RESTORE_DB, f"SELECT to_regnamespace('{CMS_WRITE_QUARANTINE_SCHEMA}') IS NOT NULL") == 't'
@@ -103,8 +134,17 @@ def check_restore(wp: NativeWordPress, source_db: str, *, master_key: str, expec
         SELECT to_regnamespace('{CMS_WRITE_QUARANTINE_SCHEMA}') IS NOT NULL''')
     assert marker.splitlines()[-1] == 't'
     assert snapshot(target, RESTORE_DB) == before
+    page = json.loads(query(target, RESTORE_DB,
+        "SELECT pages->0->'page_evidence' FROM audit_schema.crawl_results WHERE audit_id='http-audit'"))
+    assert verify_evidence(page)
 
     ciphertext = query(target, RESTORE_DB, 'SELECT encrypted_creds FROM audit_schema.project_integrations')
+    try:
+        CredentialsVault(Fernet.generate_key().decode()).decrypt(ciphertext)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('rotated credentials key opened a historical envelope')
     assert CredentialsVault(master_key).decrypt(ciphertext) == {'api_key': expected_source_key}
     report = query(target, RESTORE_DB, """GRANT USAGE ON SCHEMA reporting_schema TO seo_restore_inspector;
         GRANT SELECT ON reporting_schema.reports TO seo_restore_inspector;
@@ -122,6 +162,14 @@ def check_restore(wp: NativeWordPress, source_db: str, *, master_key: str, expec
         operation = operations[identity]
         record = operation['record']
         assert operation['state'] == status and record['version']['content_hash'] == expected_version_hash
+        assert record['version']['evidence'] == [{'evidence_id': page['evidence_id'], 'sha256': page['content_hash']}]
+        try:
+            validate_receipt(operation['receipt'], record['command'], record['before'], record['after'],
+                             secret=secrets.token_hex(32), key_id='fixture')
+        except ExecutionError as exc:
+            assert str(exc) == 'cms_receipt_signature_invalid'
+        else:
+            raise AssertionError('rotated receipt key accepted a historical signature')
         validate_receipt(operation['receipt'], record['command'], record['before'], record['after'],
                          secret=wp.receipt_secret, key_id='fixture')
     approved = json.loads(query(target, RESTORE_DB, """
@@ -136,4 +184,5 @@ def check_restore(wp: NativeWordPress, source_db: str, *, master_key: str, expec
                          command['proposal_version'], expected_version_hash]]
     print(f'PASS AR-16 isolated PostgreSQL: dump={restore_started-backup_started:.2f}s, '
           f'restore through verification={time.monotonic()-restore_started:.2f}s; '
-          'hashes, quarantine, decrypt, read-only report, approval and signed receipts. Local fixture only.')
+          'encrypted archive, key rotation denials, schema heads, quarantine, evidence, read-only report, '
+          'approval and signed receipts. Local fixture only.')

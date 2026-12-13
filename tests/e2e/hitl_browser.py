@@ -57,6 +57,7 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
     from tests.e2e.compose_stand import ComposeContainers
     from tests.fixtures.management_proposal import management_proposal_fixture
     from tests.wordpress.app_http import AppStand, request, roles
+    from tests.wordpress.field_matrix import php_value
     containers = ComposeContainers(directory, wp.owner, wp.network, wp.run)
     wp.container_launcher = containers.launch
     print('Compose fixture owner: ' + wp.owner)
@@ -69,7 +70,8 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
         stand = AppStand(wp)
         stand.build()
         stand.infrastructure()
-        for service, dockerfile in (('frontend', 'docker/frontend.Dockerfile'), ('browser', 'tests/e2e/Dockerfile.browser')):
+        for service, dockerfile in (('semantic', 'services/semantic_service/Dockerfile'),
+                                    ('frontend', 'docker/frontend.Dockerfile'), ('browser', 'tests/e2e/Dockerfile.browser')):
             image = wp.owner + '-' + service + ':test'
             print('Building fixture image: ' + service)
             wp.resources.append(('image', image))
@@ -80,7 +82,7 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
             database.alembic('upgrade', 'head')
             with database.engine.connect() as connection:
                 migrate(connection, expected_role=database.engine.url.username or '')
-            credentials = roles(database, wp)
+            credentials = roles(database, wp, semantic=True)
             try:
                 api = stand.start('api', credentials['api'][2])
                 stand.start('management', credentials['management'][2])
@@ -278,6 +280,87 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                 resume('done')
                 assert wp.run('wait', browser_name).strip() == '0'
                 print('PASS AR-9 browser slice: real Compose/frontend/apps/signed WordPress; no mutation on view/approval; exact references; lost response without second apply; independent verified; manual drift denial; explicit rollback_verified.')
+                stand.start('semantic', credentials['semantic'][2])
+                wp.php("switch_theme('twentytwentyfive');")
+                destination = int(wp.php("echo wp_insert_post(['post_type'=>'post','post_status'=>'publish',"
+                                         "'post_name'=>'browser-boots','post_title'=>'Зимние ботинки']);"))
+                href = wp.php(f"echo get_permalink({destination});")
+                for field in ('h1', 'internal_link'):
+                    if field == 'h1':
+                        source = ('<!-- wp:heading {"level":1,"className":"seo-master-managed-h1"} -->\n'
+                                  '<h1 class="wp-block-heading seo-master-managed-h1">Мастерская обуви</h1>\n<!-- /wp:heading -->')
+                        draft = {'entity_kind': 'post', 'entity_id': entity, 'field': field, 'text': 'Мастерская зимней обуви'}
+                        task_type = TaskType.UPDATE_CONTENT
+                    else:
+                        source = ('<!-- wp:paragraph {"className":"seo-master-managed-link"} -->\n'
+                                  '<p class="seo-master-managed-link">Зимние ботинки</p>\n<!-- /wp:paragraph -->')
+                        entity = int(wp.php("echo wp_insert_post(['post_type'=>'page','post_status'=>'publish',"
+                                            "'post_name'=>'browser-catalog','post_title'=>'Каталог']);"))
+                        url = wp.php(f"echo get_permalink({entity});")
+                        draft = {'entity_kind': 'page', 'entity_id': entity, 'field': field, 'text': 'Зимние ботинки',
+                                 'destination_id': destination, 'destination_url': href}
+                        task_type = TaskType.ADD_INTERNAL_LINKS
+                        link_facts, _, _ = management_proposal_fixture(target_url=url, project_id=project_id, task_id=str(uuid4()))
+                        link_facts['facts'].update(h1=['Каталог'], title='Каталог', text=draft['text'])
+                        evidence = seal_evidence({'schema_version': 'page_evidence_v1', 'audit_id': 'link-audit',
+                            'project_id': project_id, 'url': url, 'final_url': url, 'status_code': 200,
+                            'facts': link_facts['facts'], 'jsonld_blocks': 0})
+                        with Session(database.engine) as session:
+                            session.add(CrawlResult(audit_id='link-audit', project_id=project_id, root_url=url,
+                                mode='full', status='completed', created_at=now, updated_at=now, crawled_at=now,
+                                pages=[{'url': url, 'page_evidence': evidence}]))
+                            session.commit()
+                    wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(source) + "]));")
+                    count_before = ledger_count()
+                    block_id = str(uuid4())
+                    with Session(database.engine) as session:
+                        session.add(Task(id=UUID(block_id), project_id=UUID(project_id), task_type=task_type,
+                                         status=TaskStatus.PENDING, url=url))
+                        session.commit()
+                    path = f'/api/projects/{project_id}/tasks/{block_id}/wordpress-preview'
+                    pending = request(api, 'POST', path, token=token, body=draft)
+                    assert pending.pop('status') == 'pending' and ledger_count() == count_before
+                    request(api, 'POST', path, token=token, body=draft, expected=409)
+                    task_path = '/api/hitl/tasks/' + block_id
+                    preview = request(api, 'GET', task_path, token=token)['diff_data']['recommendation_version']
+                    assert preview['version_id'] == pending['recommendation_version_id']
+                    assert preview['content_hash'] == pending['content_hash']
+                    after = preview['changes'][0]['after']
+                    if field == 'h1':
+                        assert after == draft['text']
+                    else:
+                        assert json.loads(after) == {'anchor': draft['text'], 'position': 'body', 'target_url': href}
+                    request(api, 'POST', task_path + '/approve', token=token, body=pending)
+                    assert ledger_count() == count_before
+                    apply_id, undo_id = str(uuid4()), str(uuid4())
+                    request(api, 'POST', task_path + '/apply', token=token,
+                            body={**pending, 'task_id': block_id, 'operation_id': apply_id})
+
+                    def wait_verified(identifier: str, expected: str) -> None:
+                        for _ in range(90):
+                            state = request(api, 'GET', task_path + '/executions/' + identifier, token=token)['state']
+                            if state == expected:
+                                return
+                            time.sleep(1)
+                        raise AssertionError(f'Expected {expected}, observed {state}')
+
+                    wait_verified(apply_id, 'verified')
+                    request(api, 'POST', task_path + '/executions/' + apply_id + '/rollback', token=token,
+                            body={'operation_id': undo_id, 'reason': 'Restore test block'})
+                    wait_verified(undo_id, 'rollback_verified')
+                    assert ledger_count() == count_before + 2
+                    assert wp.php(f"echo get_post_field('post_content',{entity},'raw');") == source
+                    print(f'PASS AR-12 HTTP: scoped {field} preview via API, Management, Client and Semantic, separate approval, verified and rollback_verified.')
+                # Check both stdout and stderr. Never include a matched credential or a log excerpt in diagnostics.
+                for container in [*stand.apps, frontend_name, browser_name, wp.wp]:
+                    output = wp.run('logs', container)
+                    if any(value and value in output for value in wp.private_values):
+                        raise AssertionError(f'Fixture credential in log of {container}')
+                for service, image in stand.images.items():
+                    history = wp.run('image', 'history', '--no-trunc', '--format', '{{.CreatedBy}}', image)
+                    if not history.strip() or any(value and value in history for value in wp.private_values):
+                        raise AssertionError(f'Invalid or unsafe build history for {service}')
+                print('PASS AR-18: no literal fixture credentials in application, browser or WordPress logs or build history.')
             finally:
                 stand.stop_apps()
                 for role, _local, _inside in credentials.values():

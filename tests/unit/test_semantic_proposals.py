@@ -30,6 +30,7 @@ from services.semantic_service.proposals.model import (
     MANAGED_OPERATIONS,
     Change,
     ChangeMode,
+    EvidenceRef,
     ExecutionMode,
     OperationType,
     RecommendationVersion,
@@ -828,6 +829,34 @@ async def test_remove_and_unchanged_changes_via_builder():
         build_version(project_id=PROJECT, task_id=None, target_url=URL, entity=None, evidence=ev, operation=OperationType.H1,
                       specs=[wrong_path], now=now(), new_id=make_ids(), prompt_version=None)
     assert "path_not_allowed" in {i.code for i in info.value.issues}
+
+
+@pytest.mark.parametrize("targets,code", [
+    (["http://shop.example.com/catalog"], "link_target_foreign_origin"),
+    ([URL], "link_target_self"),
+    (["https://shop.example.com/catalog/%2E/boots"], "link_target_invalid"),
+    (["https://shop.example.com/catalog"] * 2, "single_change_required"),
+    (["https://shop.example.com/catalog"], None),
+])
+async def test_internal_links_are_scoped_to_the_reviewed_page(targets, code):
+    specs = [
+        ChangeSpec(path=f"body.internal_link:{index}", mode=ChangeMode.SET, before=None,
+                   after=json.dumps({"anchor": "Каталог товаров", "position": "body", "target_url": target},
+                                    ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        for index, target in enumerate(targets)
+    ]
+
+    def build():
+        return build_version(project_id=PROJECT, task_id=None, target_url=URL, entity=None,
+                             evidence=[EvidenceRef(**EVIDENCE[0])], operation=OperationType.INTERNAL_LINK,
+                             specs=specs, now=now(), new_id=make_ids(), prompt_version=None)
+
+    if code is None:
+        assert build().execution_mode is ExecutionMode.MANUAL
+    else:
+        with pytest.raises(ProposalRejected) as rejected:
+            build()
+        assert code in {issue.code for issue in rejected.value.issues}
 
 
 async def test_fallback_helpers_directly():

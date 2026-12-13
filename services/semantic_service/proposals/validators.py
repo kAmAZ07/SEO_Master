@@ -90,6 +90,7 @@ class TextContext:
     host: str = ""
     facts_text: str | None = None
     existing: tuple[str, ...] = field(default_factory=tuple)
+    page_url: str | None = None
 
 
 def clean_line(value: str) -> str:
@@ -233,8 +234,7 @@ def _check_schema_text(value: str, limit: int, ctx: TextContext, path: str) -> l
 
 
 def check_internal_link(value: str, ctx: TextContext, path: str) -> list[Issue]:
-    """Внутренняя ссылка: якорь, адрес на том же origin, позиция. Self-ссылка и дубль проверяются при составлении
-    набора ссылок (AL-14), где известны соседние ссылки."""
+    """Сверяем назначение с исходной страницей. Соседние ссылки учитывает подбор AL-14."""
     if not isinstance(value, str):
         return [Issue("value_not_text", path)]
     issues = check_text_safety(value, path)
@@ -258,6 +258,13 @@ def check_internal_link(value: str, ctx: TextContext, path: str) -> list[Issue]:
         issues.append(Issue("link_target_invalid", path))
     elif ctx.host and (urlsplit(target).hostname or "") != ctx.host:
         issues.append(Issue("link_target_foreign_host", path))
+    elif ctx.page_url is not None:
+        if canonical_origin(target) != canonical_origin(ctx.page_url):
+            issues.append(Issue("link_target_foreign_origin", path))
+        elif target == ctx.page_url:
+            issues.append(Issue("link_target_self", path))
+        elif any(part.lower().replace("%2e", ".") in {".", ".."} for part in urlsplit(target).path.split("/")):
+            issues.append(Issue("link_target_invalid", path))
     if not issues and value != canonical_json(data):
         issues.append(Issue("link_not_canonical", path))
     return issues
@@ -336,7 +343,7 @@ def validate_version(version: RecommendationVersion, facts_text: str | None = No
         issues.append(Issue("target_url_invalid", "target.url"))
     elif origin != version.target.origin or canonical_url(version.target.url) != version.target.url:
         issues.append(Issue("target_origin_mismatch", "target"))
-    ctx = TextContext(host=host_of(version.target.url), facts_text=facts_text)
+    ctx = TextContext(host=host_of(version.target.url), facts_text=facts_text, page_url=version.target.url)
 
     if len({e.evidence_id for e in version.evidence}) != len(version.evidence):
         issues.append(Issue("evidence_duplicate", "evidence"))

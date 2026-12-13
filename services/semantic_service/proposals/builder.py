@@ -15,6 +15,7 @@ from services.semantic_service.proposals.model import (
     MANAGED_OPERATIONS,
     SCHEMA_VERSION,
     VALIDATOR_VERSION,
+    BlockPreview,
     Change,
     ChangeMode,
     EvidenceRef,
@@ -74,6 +75,7 @@ def build_version(
     previous: RecommendationVersion | None = None,
     extra_limitations: tuple[str, ...] = (),
     facts_text: str | None = None,
+    block_preview: BlockPreview | None = None,
 ) -> RecommendationVersion:
     """Создаёт и проверяет версию. Невалидное предложение не создаётся: поднимается ProposalRejected."""
     url = canonical_url(target_url)
@@ -89,7 +91,7 @@ def build_version(
             before_state="missing" if spec.before is None else "value",
             before=spec.before,
             after=spec.after if spec.mode is ChangeMode.SET else None,
-            cms_field=CMS_FIELDS[operation],  # type: ignore[arg-type]
+            cms_field=operation.value if block_preview else CMS_FIELDS[operation],  # type: ignore[arg-type]
         )
         for spec in specs
     )
@@ -98,8 +100,8 @@ def build_version(
         FieldProvenance(path=spec.path, source=spec.source, provider=spec.provider, model=spec.model, generated_at=stamp)  # type: ignore[arg-type]
         for spec in specs
     )
-    managed = operation in MANAGED_OPERATIONS
-    limitations = list(BASE_LIMITATIONS) + list(extra_limitations)
+    managed = operation in MANAGED_OPERATIONS or block_preview is not None
+    limitations = list(BASE_LIMITATIONS[:1] if block_preview else BASE_LIMITATIONS) + list(extra_limitations)
     if managed:
         limitations.append("managed_write_depends_on_site_capabilities")
 
@@ -117,7 +119,7 @@ def build_version(
         "execution_mode": ExecutionMode.MANAGED if managed else ExecutionMode.MANUAL,
         "manual_reason": None if managed else MANUAL_REASONS.get(operation, "manual_only"),
         "changes": changes,
-        "preconditions": derive_preconditions(project_id, target, evidence, changes),
+        "preconditions": derive_preconditions(project_id, target, evidence, changes) + ((block_preview,) if block_preview else ()),
         "expected_checks": derive_expected_checks(target, changes),
         "limitations": tuple(dict.fromkeys(limitations)),
         "generator_version": GENERATOR_VERSION,

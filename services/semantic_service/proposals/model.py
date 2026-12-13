@@ -116,7 +116,7 @@ class Change(_Frozen):
     before_state: BeforeState
     before: str | None = Field(default=None, max_length=MAX_VALUE_LENGTH)
     after: str | None = Field(default=None, max_length=MAX_VALUE_LENGTH)
-    cms_field: Literal["title", "description", "jsonld"] | None = None
+    cms_field: Literal["title", "description", "jsonld", "h1", "internal_link"] | None = None
 
     @model_validator(mode="after")
     def _shape(self) -> "Change":
@@ -131,6 +131,16 @@ class Change(_Frozen):
         if self.mode is not ChangeMode.SET and self.after is not None:
             raise ValueError("after must be null unless mode is set")
         return self
+
+
+class BlockPreview(_Frozen):
+    """Signed preview data bound into a new version before approval."""
+
+    kind: Literal["wordpress_block_v1"] = "wordpress_block_v1"
+    site_id: str = Field(pattern=UUID_RE.pattern)
+    post_content_sha256: str = Field(pattern=SHA256_RE.pattern)
+    expected_post_content_sha256: str = Field(pattern=SHA256_RE.pattern)
+    destination_id: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
 
 
 class Precondition(_Frozen):
@@ -174,7 +184,7 @@ class RecommendationVersion(_Frozen):
     execution_mode: ExecutionMode
     manual_reason: str | None = Field(default=None, max_length=200)
     changes: tuple[Change, ...] = Field(min_length=1, max_length=MAX_CHANGES)
-    preconditions: tuple[Precondition, ...] = Field(min_length=1, max_length=MAX_PRECONDITIONS)
+    preconditions: tuple[Precondition | BlockPreview, ...] = Field(min_length=1, max_length=MAX_PRECONDITIONS)
     expected_checks: tuple[ExpectedCheck, ...] = Field(default=(), max_length=MAX_PRECONDITIONS)
     limitations: tuple[str, ...] = Field(default=(), max_length=20)
 
@@ -223,7 +233,22 @@ class RecommendationVersion(_Frozen):
             raise ValueError("a version cannot precede itself")
         if (self.execution_mode is ExecutionMode.MANUAL) != (self.manual_reason is not None):
             raise ValueError("manual_reason is required exactly for manual execution mode")
-        if self.execution_mode is ExecutionMode.MANAGED and self.operation_type not in MANAGED_OPERATIONS:
+        blocks = [item for item in self.preconditions if isinstance(item, BlockPreview)]
+        if blocks:
+            entity = self.target.entity
+            change = self.changes[0]
+            link = self.operation_type is OperationType.INTERNAL_LINK
+            if (len(blocks) != 1 or self.execution_mode is not ExecutionMode.MANAGED
+                    or self.operation_type not in {OperationType.H1, OperationType.INTERNAL_LINK}
+                    or entity is None or entity.kind not in {"post", "page"} or not UUID_RE.fullmatch(self.task_id or "")
+                    or not re.fullmatch(r"[1-9][0-9]{0,9}", entity.id) or int(entity.id) > 2147483647
+                    or len(self.changes) != 1 or change.mode is not ChangeMode.SET
+                    or change.cms_field != self.operation_type.value or not PATHS[self.operation_type].fullmatch(change.path)
+                    or (change.before_state == "missing") != link
+                    or (blocks[0].destination_id is not None) != link or blocks[0].destination_id == int(entity.id)
+                    or blocks[0].post_content_sha256 == blocks[0].expected_post_content_sha256):
+                raise ValueError("invalid managed WordPress block binding")
+        elif self.execution_mode is ExecutionMode.MANAGED and self.operation_type not in MANAGED_OPERATIONS:
             raise ValueError("operation type has no managed CMS path")
         return self
 

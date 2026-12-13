@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="SEMANTIC_", extra="ignore")
 
     port: int = 8002
+    block_proposal_key: str = ""
 
     database_url: str = Field(default="postgresql+asyncpg://postgres:postgres@postgres:5432/semantic_db")
     auto_create_tables: bool = False

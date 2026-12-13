@@ -859,6 +859,38 @@ async def test_internal_links_are_scoped_to_the_reviewed_page(targets, code):
         assert code in {issue.code for issue in rejected.value.issues}
 
 
+async def test_managed_block_append_is_authenticated_immutable_and_idempotent(monkeypatch):
+    from fastapi.testclient import TestClient
+    from services.semantic_service import main
+    from services.semantic_service.proposals.model import BlockPreview, ExternalEntity
+
+    preview = BlockPreview(site_id="22222222-2222-4222-8222-222222222222",
+                           post_content_sha256="a"*64, expected_post_content_sha256="b"*64)
+    version = build_version(project_id=PROJECT, task_id="33333333-3333-4333-8333-333333333333",
+        target_url=URL, entity=ExternalEntity(kind="page", id="8"), evidence=[EvidenceRef(**EVIDENCE[0])],
+        operation=OperationType.H1, specs=[ChangeSpec("body.h1", ChangeMode.SET, "Boot catalog", "Winter boots")],
+        now=now(), new_id=make_ids(), prompt_version=None, block_preview=preview)
+    store = InMemoryProposalStore()
+    monkeypatch.setitem(main.app.dependency_overrides, main.get_store, lambda: store)
+    monkeypatch.setattr(main.settings, "block_proposal_key", "k"*32)
+    client = TestClient(main.app)
+    path = "/internal/wordpress/proposals"
+    headers = {"X-Block-Proposal-Key": "k"*32}
+    body = version.model_dump(mode="json")
+    assert client.post(path, json=body, headers={"X-Internal-API-Key": "k"*32}).status_code == 403
+    for key, value in (("site_id", PROJECT), ("post_content_sha256", "d"*64),
+                       ("expected_post_content_sha256", "a"*64), ("destination_id", 9)):
+        changed = version.model_dump(mode="json")
+        next(p for p in changed["preconditions"] if p["kind"] == preview.kind)[key] = value
+        assert client.post(path, json=changed, headers=headers).status_code == 422
+    assert client.post(path, json={**body, "task_id": None}, headers=headers).status_code == 422
+    assert not await store.list_for_project(PROJECT)
+    for _ in range(2):
+        response = client.post(path, json=body, headers=headers)
+        assert response.status_code == 200 and response.json() == body
+    assert len(await store.list_for_project(PROJECT)) == 1
+
+
 async def test_fallback_helpers_directly():
     assert fallback.parse_schema_response('```JSON\n{"a": 1}\n```') == {"a": 1}
     assert fallback.parse_schema_response("[1]") is None

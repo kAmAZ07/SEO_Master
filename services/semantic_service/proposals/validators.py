@@ -20,6 +20,7 @@ from services.semantic_service.proposals.derive import derive_expected_checks, d
 from services.semantic_service.proposals.model import (
     CMS_FIELDS,
     MANAGED_OPERATIONS,
+    BlockPreview,
     PATHS,
     ChangeMode,
     ExecutionMode,
@@ -251,7 +252,7 @@ def check_internal_link(value: str, ctx: TextContext, path: str) -> list[Issue]:
         issues.extend(check_text_safety(anchor, path + ".anchor"))
         if is_placeholder(anchor, ctx.host) or anchor.lower() in ("здесь", "тут", "click here", "here", "читать далее", "read more"):
             issues.append(Issue("anchor_generic", path))
-    if position not in LINK_POSITIONS:
+    if not isinstance(position, str) or position not in LINK_POSITIONS:
         issues.append(Issue("link_position_invalid", path))
     normalised = canonical_url(target) if isinstance(target, str) else None
     if normalised is None or normalised != target:
@@ -356,7 +357,8 @@ def validate_version(version: RecommendationVersion, facts_text: str | None = No
     if not any(c.mode is not ChangeMode.UNCHANGED for c in version.changes):
         issues.append(Issue("no_effective_change", "changes"))
 
-    cms_expected = CMS_FIELDS[op]
+    blocks = [item for item in version.preconditions if isinstance(item, BlockPreview)]
+    cms_expected = op.value if blocks else CMS_FIELDS[op]
     for change in version.changes:
         if not PATHS[op].fullmatch(change.path):
             issues.append(Issue("path_not_allowed", change.path))
@@ -369,13 +371,17 @@ def validate_version(version: RecommendationVersion, facts_text: str | None = No
             issues.append(Issue("nothing_to_remove", change.path))
         if change.mode is ChangeMode.SET:
             assert change.after is not None
-            issues.extend(_check_after(op, change.before, change.after, ctx, change.path))
+            after_issues = _check_after(op, change.before, change.after, ctx, change.path)
+            issues.extend(after_issues)
+            if blocks and op is OperationType.INTERNAL_LINK and not after_issues:
+                if json.loads(change.after)["position"] != "body" or change.path != "body.internal_link:1":
+                    issues.append(Issue("managed_link_position_invalid", change.path))
             if change.before_state == "value" and change.before == change.after:
                 issues.append(Issue("no_change", change.path))
 
     issues.extend(_check_derived_sections(version))
 
-    if (op in MANAGED_OPERATIONS) is False and version.execution_mode is not ExecutionMode.MANUAL:
+    if not blocks and op not in MANAGED_OPERATIONS and version.execution_mode is not ExecutionMode.MANUAL:
         issues.append(Issue("managed_not_supported", "execution_mode"))
 
     provenance_paths = sorted(p.path for p in version.provenance)
@@ -406,7 +412,7 @@ def _check_after(op: OperationType, before: str | None, after: str, ctx: TextCon
 def _check_derived_sections(version: RecommendationVersion) -> list[Issue]:
     """Предусловия и ожидаемые проверки должны точно соответствовать изменениям: их нельзя подменить."""
     issues: list[Issue] = []
-    if _as_multiset(version.preconditions) != _as_multiset(
+    if _as_multiset(item for item in version.preconditions if not isinstance(item, BlockPreview)) != _as_multiset(
         derive_preconditions(version.project_id, version.target, version.evidence, version.changes)
     ):
         issues.append(Issue("precondition_mismatch", "preconditions"))

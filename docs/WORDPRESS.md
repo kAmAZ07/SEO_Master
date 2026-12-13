@@ -82,6 +82,8 @@ Title/description выводятся через core/Yoast/RankMath filters; б�
 
 Подписанный ответ `heading_dry_run_v1` возвращает привязки запроса, исходный текст, `post_content_sha256` и `expected_post_content_sha256`. Предпросмотр работает в транзакции чтения с блокировкой записи. Правка контента и запись квитанции относятся к отдельному этапу публикации.
 
+Для независимой сверки `PublicPageReader.check_managed_heading` анонимно получает HTML по точному URL без редиректов. Проверяется один активный элемент `<h1 class="wp-block-heading seo-master-managed-h1">` с ожидаемым простым текстом после декодирования HTML. Совпадения в заголовке темы недостаточно. Дубли маркера, дополнительные атрибуты и вложенная разметка исключают подтверждение. Это проверка исходного HTML без оценки CSS и выполнения JavaScript. Сам вызов не меняет состояние операции.
+
 ### Матрица метаданных со сторонними плагинами
 
 На WordPress 6.8.3, PHP 8.3.28, MariaDB 10.11.19 и Twenty Twenty-Five 1.3 проверяются два отдельных сочетания. [Yoast SEO 26.2](https://downloads.wordpress.org/plugin/wordpress-seo.26.2.zip) и [Rank Math 1.0.282](https://downloads.wordpress.org/plugin/seo-by-rank-math.1.0.282.zip) устанавливаются по одному в отдельный одноразовый WordPress.

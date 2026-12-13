@@ -107,6 +107,33 @@ class PublicHTML(HTMLParser):
             raise PublicReadError("invalid_html") from exc
 
 
+class ManagedHeadingHTML(PublicHTML):
+    """Track the managed block separately from theme-generated headings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.index: int | None = None
+        self.inside = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.inside or tag in {"textarea", "xmp", "plaintext", "iframe", "noembed", "noframes"}:
+            raise PublicReadError("invalid_html")
+        if not self.inert and "seo-master-managed-h1" in (dict(attrs).get("class") or "").split():
+            if (self.index is not None or tag != "h1" or self.closed_heads != 1
+                    or attrs != [("class", "wp-block-heading seo-master-managed-h1")]):
+                raise PublicReadError("invalid_html")
+            self.index = len(self.h1)
+            self.inside = True
+        super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.inside:
+            if tag != "h1":
+                raise PublicReadError("invalid_html")
+            self.inside = False
+        super().handle_endtag(tag)
+
+
 class PublicPageReader:
     def __init__(self, *, http: SafeHttpClient | None = None, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         # Forbid redirects entirely: an approved target cannot expand scope at any hop.
@@ -116,6 +143,17 @@ class PublicPageReader:
         self.clock = clock
 
     async def read(self, url: str) -> PublicObservation:
+        return await self._read(url, PublicHTML())
+
+    async def check_managed_heading(self, url: str, expected: str) -> PublicObservation:
+        parser = ManagedHeadingHTML()
+        page = await self._read(url, parser)
+        if (page.facts is None or parser.index is None or not expected.strip()
+                or page.facts.h1[parser.index] != expected):
+            raise PublicReadError("managed_heading_mismatch")
+        return page
+
+    async def _read(self, url: str, parser: PublicHTML) -> PublicObservation:
         try:
             target = parse_target(url, self.policy)
             result = await self.http.fetch(target.url, policy=self.policy,
@@ -133,7 +171,7 @@ class PublicPageReader:
             encoding = charset.group(1).lower() if charset else "utf-8"
             if is_html and encoding in {"utf-8", "utf8", "us-ascii", "windows-1251", "iso-8859-1"}:
                 try:
-                    facts = PublicHTML().facts(result.body.decode(encoding))
+                    facts = parser.facts(result.body.decode(encoding))
                 except (UnicodeError, PublicReadError):
                     facts = None  # Keep HTTP/cache evidence even for unparseable HTML.
         return PublicObservation(url=target.url, final_url=result.final_url, observed_at=self.clock(), status=result.status,

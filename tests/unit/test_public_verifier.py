@@ -12,6 +12,31 @@ from shared.netpolicy import FetchResult, NetPolicy, SafeHttpClient
 
 URL = "https://example.com/page"
 NOW = datetime(2026, 11, 14, tzinfo=timezone.utc)
+MANAGED = '<h1 class="wp-block-heading seo-master-managed-h1">A &amp; B</h1>'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("markup,allowed", [
+    ("<h1>Theme title</h1>" + MANAGED, True),
+    ("<h1>A &amp; B</h1>", False),
+    (MANAGED + MANAGED, False),
+    ("<template>" + MANAGED + "</template>", False),
+    (MANAGED.replace("<h1 ", "<h1 hidden "), False),
+    (MANAGED.replace("A &amp; B", "<em>A &amp; B</em>"), False),
+    (MANAGED.replace("A &amp; B", "Old"), False),
+    (MANAGED.replace("h1 ", "div ").replace("</h1>", "</div>") + MANAGED, False),
+])
+async def test_public_managed_heading_requires_one_plain_marked_block(markup, allowed):
+    body = ("<head></head><body>" + markup + "</body>").encode()
+    http = SimpleNamespace(policy=NetPolicy(), fetch=AsyncMock(return_value=FetchResult(
+        URL, URL, 200, {"content-type": "text/html"}, body, [], "8.8.8.8", .1)))
+    reader = PublicPageReader(http=http, clock=lambda: NOW)
+    if allowed:
+        page = await reader.check_managed_heading(URL, "A & B")
+        assert page.body_sha256 == hashlib.sha256(body).hexdigest()
+    else:
+        with pytest.raises(PublicReadError, match="managed_heading_mismatch"):
+            await reader.check_managed_heading(URL, "A & B")
 
 
 def observation(html):

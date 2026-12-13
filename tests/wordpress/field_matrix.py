@@ -48,7 +48,7 @@ async def run_heading_contract(wp: NativeWordPress, target: WordPressV2, backend
         assert result["post_content_sha256"] == sha256(content.encode()).hexdigest()
         observed = await target.heading_snapshot(entity, url)
         assert observed.heading == result["heading"] and observed.post_content_sha256 == result["post_content_sha256"]
-        public = await reader.read(url)
+        public = await reader.check_managed_heading(url, observed.heading)
         assert public.facts is not None and observed.heading in public.facts.h1
         with patch.object(target, "call", return_value=result):
             try:

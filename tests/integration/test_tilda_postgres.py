@@ -202,12 +202,14 @@ def test_expired_lease_is_recovered_after_restart_without_any_cms_command(stand)
 
 def test_due_filter_precedes_limit_so_future_retries_cannot_starve_other_jobs(stand):
     with Session(stand) as db:
+        # _claim compares against PostgreSQL time, even after a long CI pause.
+        now = sync.fresh_time(db)
         for number in range(50):
             db.execute(sync.insert(sync.TABLE).values(**sync._job_values(PROJECT_ID, uuid4(), sync.HINT,
-                {'external_project_id': '99', 'page_id': str(number), 'next_attempt_at': (NOW + timedelta(hours=1)).isoformat()},
-                NOW - timedelta(minutes=1))).values(status='read_retry'))
+                {'external_project_id': '99', 'page_id': str(number), 'next_attempt_at': (now + timedelta(hours=1)).isoformat()},
+                now - timedelta(minutes=1))).values(status='read_retry'))
         db.commit()
-    ready = enqueue(stand)
+        ready = sync.enqueue_hint(db, hint(published=str(int(now.timestamp()))), now=now)
     claimed = Reader(stand)._claim()
     assert claimed and str(claimed['id']) == ready['job_id']
 

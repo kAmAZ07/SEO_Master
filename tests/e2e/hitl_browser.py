@@ -55,6 +55,7 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
     from services.semantic_service.proposals.repository import row_from_version
     from shared.page_evidence import seal_evidence
     from tests.e2e.compose_stand import ComposeContainers
+    from tests.e2e.image_credentials import check_saved_image
     from tests.fixtures.management_proposal import management_proposal_fixture
     from tests.wordpress.app_http import AppStand, request, roles
     from tests.wordpress.field_matrix import php_value
@@ -360,6 +361,12 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                     history = wp.run('image', 'history', '--no-trunc', '--format', '{{.CreatedBy}}', image)
                     if not history.strip() or any(value and value in history for value in wp.private_values):
                         raise AssertionError(f'Invalid or unsafe build history for {service}')
+                    if service != 'browser':
+                        with tempfile.TemporaryDirectory(dir=directory) as export:
+                            archive = Path(export) / 'image.tar'
+                            wp.run('image', 'save', '--output', str(archive), image, timeout=300)
+                            layers = check_saved_image(archive, wp.private_values)
+                            print(f'PASS AR-18 {service}: image config and {layers} layers checked.')
                 print('PASS AR-18: no literal fixture credentials in application, browser or WordPress logs or build history.')
             finally:
                 stand.stop_apps()

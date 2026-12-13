@@ -80,6 +80,9 @@ function seo_master_capabilities() {
         'targets' => array('published_unprotected_post', 'published_unprotected_page'),
         'managed_fields' => seo_master_has_supported_seo_plugin() ? array('title', 'description') : array('title', 'description', 'jsonld'),
         'operations' => array('set', 'remove'),
+        'target_bound_blocks' => function_exists('get_template') && function_exists('get_stylesheet')
+            && get_template() === 'twentytwentyfive' && get_stylesheet() === 'twentytwentyfive'
+            ? array('h1', 'internal_link') : array(),
         'unsupported_manual' => array('post_title', 'h1', 'content', 'html', 'internal_links'),
         'storage_model' => 'innodb_atomic_meta_and_ledger_v2', 'snapshot_digest' => 'canonical_json_sha256_v2',
         'runtime_validation' => 'pending_real_wordpress_innodb_matrix',

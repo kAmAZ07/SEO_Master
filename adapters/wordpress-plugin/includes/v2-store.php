@@ -2,7 +2,7 @@
 declare(strict_types=1);
 if (!defined('ABSPATH')) { exit; }
 
-final class SM_V2_WPDB_Store implements SM_V2_Heading_Store, SM_V2_Link_Store {
+final class SM_V2_WPDB_Store implements SM_V2_Heading_Store, SM_V2_Block_Store {
     private array $tables;
     private bool $in_transaction = false;
     private array $locked_entities = [];
@@ -188,9 +188,20 @@ final class SM_V2_WPDB_Store implements SM_V2_Heading_Store, SM_V2_Link_Store {
     }
 
     public function heading_dry_run(int $entity_id, string $before_sha256, string $replacement): array {
+        $plan = $this->heading_plan($entity_id, $replacement);
+        if (!hash_equals($plan['post_content_sha256'], $before_sha256)) { throw new SM_V2_Error('precondition_conflict', 409); }
+        unset($plan['candidate']);
+        return $plan;
+    }
+
+    private function heading_plan(int $entity_id, string $replacement): array {
         $source = $this->load_heading($entity_id);
         $current_hash = hash('sha256', $source['content']);
-        if (!hash_equals($current_hash, $before_sha256)) { throw new SM_V2_Error('precondition_conflict', 409); }
+        // A noncanonical entity spelling would change bytes on reversal.
+        if (substr($source['content'], $source['offset'], $source['length']) !==
+            htmlspecialchars($source['heading'], ENT_NOQUOTES | ENT_HTML5, 'UTF-8')) {
+            throw new SM_V2_Error('unsupported_managed_heading', 422);
+        }
         $candidate = $source['content'];
         if ($source['heading'] !== $replacement) {
             $encoded = htmlspecialchars($replacement, ENT_NOQUOTES | ENT_HTML5, 'UTF-8');
@@ -200,7 +211,7 @@ final class SM_V2_WPDB_Store implements SM_V2_Heading_Store, SM_V2_Link_Store {
             }
         }
         return [
-            'heading' => $source['heading'], 'post_content_sha256' => $current_hash,
+            'candidate' => $candidate, 'heading' => $source['heading'], 'post_content_sha256' => $current_hash,
             'expected_post_content_sha256' => hash('sha256', $candidate),
         ];
     }
@@ -222,13 +233,20 @@ final class SM_V2_WPDB_Store implements SM_V2_Heading_Store, SM_V2_Link_Store {
         return $content;
     }
 
-    public function link_dry_run(int $entity_id, string $anchor, string $destination_url): array {
+    public function link_dry_run(int $entity_id, string $anchor, string $destination_url, bool $reverse = false): array {
+        $plan = $this->link_plan($entity_id, $anchor, $destination_url, $reverse);
+        unset($plan['candidate']);
+        return $plan;
+    }
+
+    private function link_plan(int $entity_id, string $anchor, string $destination_url, bool $reverse): array {
         $marker = 'seo-master-managed-link';
         $content = $this->managed_content($entity_id, $marker, 'unsupported_managed_link');
         $text = htmlspecialchars($anchor, ENT_NOQUOTES | ENT_HTML5, 'UTF-8');
         $url = htmlspecialchars($destination_url, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $open = '<p class="seo-master-managed-link">';
-        $plain = $open . $text . '</p>';
+        $link = '<a href="' . $url . '">' . $text . '</a>';
+        $plain = $open . ($reverse ? $link : $text) . '</p>';
         foreach ((new WP_Block_Parser())->parse($content) as $block) {
             if ($block['blockName'] !== 'core/paragraph' || $block['attrs'] !== ['className' => $marker] ||
                 $block['innerBlocks'] !== [] || trim($block['innerHTML']) !== $plain) { continue; }
@@ -236,13 +254,58 @@ final class SM_V2_WPDB_Store implements SM_V2_Heading_Store, SM_V2_Link_Store {
             $offset = strpos($content, $serialized);
             $inner = strpos($serialized, $plain);
             if ($offset === false || $inner === false) { break; }
-            $link = '<a href="' . $url . '">' . $text . '</a>';
-            $candidate = substr_replace($content, $link, $offset + $inner + strlen($open), strlen($text));
+            $candidate = substr_replace($content, $reverse ? $text : $link,
+                $offset + $inner + strlen($open), strlen($reverse ? $link : $text));
             if (strlen($candidate) > self::CONTENT_MAX_BYTES || substr_count($candidate, $marker) !== 2) { break; }
-            return ['post_content_sha256' => hash('sha256', $content),
+            return ['candidate' => $candidate, 'post_content_sha256' => hash('sha256', $content),
                     'expected_post_content_sha256' => hash('sha256', $candidate)];
         }
         throw new SM_V2_Error('unsupported_managed_link', 422);
+    }
+
+    public function plan_block(array $base, string $field, string $value, ?int $destination, bool $reverse): array {
+        $id = $base['entity_id'];
+        $desired = ['state' => 'value', 'value' => $value];
+        if ($field === 'h1' && $destination === null) {
+            $plan = $this->heading_plan($id, sm_v2_text($value, 512));
+            $current = ['state' => 'value', 'value' => $plan['heading']];
+        } elseif ($field === 'internal_link') {
+            $data = sm_v2_decode($value, 8192);
+            sm_v2_keys($data, ['anchor', 'position', 'target_url']);
+            if ($data['position'] !== 'body' || !is_string($data['target_url']) || strlen($data['target_url']) > 2048 ||
+                sm_v2_canonical($data) !== $value) { throw new SM_V2_Error('unsupported_managed_link', 422); }
+            if (!$reverse) {
+                if ($destination === null || $destination === $id) { throw new SM_V2_Error('invalid_schema', 400); }
+                $this->snapshot($destination);
+                $this->assert_target_url($destination, $data['target_url']);
+            }
+            $plan = $this->link_plan($id, sm_v2_text($data['anchor'], 400), $data['target_url'], $reverse);
+            $current = ['state' => 'missing'];
+            if ($reverse) { [$current, $desired] = [$desired, $current]; }
+        } else { throw new SM_V2_Error('unsupported_field', 422); }
+        if ($current === $desired) { throw new SM_V2_Error('precondition_conflict', 409); }
+        $before = $after = $base;
+        $before['fields'] = [$field => $current];
+        $after['fields'] = [$field => $desired];
+        $before['post_content_sha256'] = $plan['post_content_sha256'];
+        $after['post_content_sha256'] = $plan['expected_post_content_sha256'];
+        return [$before, $after, $plan['candidate']];
+    }
+
+    public function persist_block(array $before, array $after, string $candidate): void {
+        $this->require_transaction();
+        $id = $before['entity_id'];
+        if (!isset($this->locked_entities[$id]) || !hash_equals(hash('sha256', $candidate), $after['post_content_sha256'])) {
+            throw new SM_V2_Error('precondition_conflict', 409);
+        }
+        $affected = $this->query('UPDATE %i SET post_content = ? WHERE ID = ? AND SHA2(post_content, 256) = ?',
+            [$this->tables['posts']], [$candidate, $id, $before['post_content_sha256']]);
+        $rows = $this->query('SELECT SHA2(post_content, 256) AS digest FROM %i WHERE ID = ? FOR UPDATE',
+            [$this->tables['posts']], [$id]);
+        if ($affected !== 1 || ($rows[0]['digest'] ?? null) !== $after['post_content_sha256']) {
+            throw new SM_V2_Error('storage_postcondition_failed', 503);
+        }
+        $this->changed_entities[$id] = true;
     }
 
     private function load_heading(int $entity_id): array {

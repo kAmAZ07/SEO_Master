@@ -318,11 +318,54 @@ class ProjectCommandTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     project.load_configuration(root, "dev")
 
-    def test_e2e_and_prod_start_still_fail_closed_before_docker(self) -> None:
+    def test_shared_e2e_and_prod_start_fail_closed_before_docker(self) -> None:
         with patch("scripts.project.subprocess.run") as run:
             self.assertEqual(project.main(["e2e"]), 2)
+            self.assertEqual(project.main(["e2e", "--isolated", "--mode", "prod"]), 2)
+            self.assertEqual(project.main(["up", "--isolated"]), 2)
             self.assertEqual(project.main(["up", "--mode", "prod"]), 2)
             run.assert_not_called()
+
+    def test_isolated_e2e_uses_local_context_and_never_opens_dev_configuration(self) -> None:
+        context = "desktop-linux" if os.name == "nt" else "default"
+        with (
+            patch("scripts.project.load_configuration") as load,
+            patch("scripts.project.require_local_docker") as preflight,
+            patch("scripts.project.run_checked", return_value=7) as run,
+        ):
+            self.assertEqual(project.main(["e2e", "--isolated"]), 7)
+            preflight.assert_called_once_with(context)
+            run.assert_called_once_with(
+                [sys.executable, "-B", "-m", "scripts.backend", "e2e-isolated"], project.ROOT,
+            )
+            preflight.side_effect = ValueError("remote")
+            self.assertEqual(project.main(["e2e", "--isolated"]), 2)
+            run.assert_called_once()
+            load.assert_not_called()
+
+    def test_e2e_pins_the_inspected_docker_context(self) -> None:
+        with patch("scripts.project.subprocess.run", side_effect=(
+            SimpleNamespace(stdout="unix:///var/run/docker.sock", returncode=0),
+            SimpleNamespace(stdout="linux", returncode=0),
+        )) as run:
+            project.require_local_docker("default")
+            for call in run.call_args_list:
+                self.assertEqual(call.args[0][:3], ["docker", "--context", "default"])
+            self.assertEqual(run.call_args_list[0].args[0][-1], "default")
+        with patch("scripts.project.subprocess.run") as run, self.assertRaises(ValueError):
+            project.require_local_docker("--host=remote")
+        run.assert_not_called()
+
+    def test_e2e_uses_the_locked_management_profile_and_committed_connector(self) -> None:
+        with (
+            patch.object(sys, "argv", ["backend.py", "e2e-isolated"]),
+            patch("scripts.backend.run_in_profile", return_value=5) as run,
+        ):
+            self.assertEqual(backend.main(), 5)
+        run.assert_called_once_with(backend.get_profile("management"), [
+            "-u", "-m", "tests.e2e.hitl_browser", "--plugin-revision", "HEAD",
+            "--docker-context", "desktop-linux" if os.name == "nt" else "default",
+        ], child_env=project.build_environment())
 
     def test_dev_start_requires_migration_before_starting_apps(self) -> None:
         name = "seo-local-dev-" + "a" * 24
@@ -350,5 +393,7 @@ class ProjectCommandTests(unittest.TestCase):
             self.assertIn(action, powershell)
         self.assertIn("scripts/project.py", makefile)
         self.assertIn("project.py", powershell)
+        self.assertIn("e2e --isolated", makefile)
+        self.assertIn("--isolated", powershell)
         self.assertNotIn("docker compose", makefile)
         self.assertNotIn("docker compose", powershell)

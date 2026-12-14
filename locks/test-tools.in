@@ -1,0 +1,6 @@
+uv==0.11.3
+-r pytest7.in
+mypy==1.8.0
+ruff==0.1.15
+PyYAML==6.0.3
+types-PyYAML==6.0.12.20250516

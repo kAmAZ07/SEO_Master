@@ -331,7 +331,9 @@ def run_tests(profile: Profile) -> int:
         return result.returncode
 
 
-def check_profile(profile: Profile) -> int:
+def run_in_profile(profile: Profile, command: list[str], *, child_env: dict[str, str] | None = None) -> int:
+    if sys.version_info[:2] != (3, 11):
+        raise RuntimeError("Backend-профили требуют Python 3.11")
     environment = build_tool_environment()
     executable = require_uv(environment)
     with tempfile.TemporaryDirectory(prefix=f"seo-venv-{profile.name}-") as directory:
@@ -350,10 +352,14 @@ def check_profile(profile: Profile) -> int:
             env=environment, check=True,
         )
         result = subprocess.run(
-            [str(python), "-B", str(Path(__file__).resolve()), "test", profile.name],
-            env=environment, check=False,
+            [str(python), "-B", *command],
+            cwd=ROOT, env=environment if child_env is None else child_env, check=False,
         )
         return result.returncode
+
+
+def check_profile(profile: Profile) -> int:
+    return run_in_profile(profile, [str(Path(__file__).resolve()), "test", profile.name])
 
 
 def main() -> int:
@@ -365,9 +371,17 @@ def main() -> int:
     test_parser.add_argument("profile", choices=tuple(profile.name for profile in PROFILES))
     check_parser = subcommands.add_parser("check")
     check_parser.add_argument("profile", choices=tuple(profile.name for profile in PROFILES))
+    subcommands.add_parser("e2e-isolated")
     arguments = parser.parse_args()
     if arguments.command == "lock":
         return update_locks(arguments.check)
+    if arguments.command == "e2e-isolated":
+        from scripts.project import build_environment
+
+        return run_in_profile(get_profile("management"), [
+            "-u", "-m", "tests.e2e.hitl_browser", "--plugin-revision", "HEAD",
+            "--docker-context", "desktop-linux" if os.name == "nt" else "default",
+        ], child_env=build_environment())
     if arguments.command == "check":
         return check_profile(get_profile(arguments.profile))
     return run_tests(get_profile(arguments.profile))

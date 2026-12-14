@@ -11,7 +11,13 @@ param(
 $ErrorActionPreference = 'Stop'
 try {
     $Runner = Join-Path $PSScriptRoot 'project.py'
-    & $Python $Runner $Action --mode $Mode --php $Php
+    $ExtraOptions = @()
+    if ($Action -eq 'e2e') { $ExtraOptions += '--isolated' }
+    $Executable = (Get-Command -Name $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    # Windows PowerShell treats redirected native stderr as ErrorRecord.
+    # Preserve the runner's exit code even when a dependency emits a warning.
+    $ErrorActionPreference = 'Continue'
+    & $Executable $Runner $Action --mode $Mode --php $Php @ExtraOptions
     exit $LASTEXITCODE
 }
 catch {

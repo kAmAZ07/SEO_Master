@@ -261,9 +261,14 @@ def run_checked(
     return result.returncode
 
 
-def require_local_docker() -> None:
+def require_local_docker(context: str | None = None) -> None:
+    docker = ["docker"]
+    if context is not None:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", context):
+            raise ValueError("Недопустимый Docker context")
+        docker.extend(["--context", context])
     result = subprocess.run(
-        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        [*docker, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", *([context] if context else [])],
         env=build_environment(), capture_output=True, text=True, check=True, timeout=10,
     )
     endpoint = result.stdout.strip()
@@ -278,7 +283,7 @@ def require_local_docker() -> None:
     if not is_local_pipe and not is_local_socket:
         raise ValueError("Разрешён только локальный Docker context")
     information = subprocess.run(
-        ["docker", "info", "--format", "{{.OSType}}"],
+        [*docker, "info", "--format", "{{.OSType}}"],
         env=build_environment(), capture_output=True, text=True, check=True, timeout=20,
     )
     if information.stdout.strip() != "linux":
@@ -448,19 +453,21 @@ def main(argv: list[str] | None = None) -> int:
     ))
     parser.add_argument("--mode", choices=("dev", "prod"), default="dev")
     parser.add_argument("--php", default="php")
+    parser.add_argument("--isolated", action="store_true", help="Одноразовый локальный E2E без общей dev-БД")
     arguments = parser.parse_args(argv)
-    if arguments.action == "e2e":
-        print(
-            "MIGRATION_GATE_BLOCKED: сквозной E2E всего стека ещё не подключён. "
-            "Изолированный браузерный сценарий согласования описан в docs/TESTING.md.",
-            file=sys.stderr,
-        )
+    if arguments.isolated and arguments.action != "e2e":
+        return 2
+    if arguments.action == "e2e" and (arguments.mode != "dev" or not arguments.isolated):
+        print("E2E_ISOLATION_REQUIRED: используйте e2e --isolated --mode dev.", file=sys.stderr)
         return 2
     if arguments.action == "up" and arguments.mode != "dev":
         print("LOCAL_START_DEV_ONLY", file=sys.stderr)
         return 2
     try:
         mode = validate_mode(arguments.mode)
+        if arguments.action == "e2e":
+            require_local_docker("desktop-linux" if os.name == "nt" else "default")
+            return run_checked([sys.executable, "-B", "-m", "scripts.backend", "e2e-isolated"], ROOT)
         if arguments.action == "bootstrap":
             bootstrap(ROOT, mode)
             print("Локальная dev-конфигурация подготовлена; секреты не выводятся.")

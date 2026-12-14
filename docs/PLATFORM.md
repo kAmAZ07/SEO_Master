@@ -150,7 +150,11 @@ CODEOWNERS обозначает ответственность, но не зам
     .\scripts\project.ps1 build
     .\scripts\project.ps1 down
 
-Make предоставляет `bootstrap`, `config`, `up`, `test`, `e2e`, `lint`, `build`, `down`. Параметры — `PYTHON`, `PHP`, `MODE`. Для локального стека выполните `make bootstrap` и `make up` либо `.\scripts\project.ps1 bootstrap` и `.\scripts\project.ps1 up`. `up` разрешён для `dev`. Общий `e2e` возвращает код 2 с `MIGRATION_GATE_BLOCKED` до Docker-вызовов. Браузерную проверку пути от версии предложения до отката можно выполнить отдельно по [TESTING.md](TESTING.md).
+Make предоставляет `bootstrap`, `config`, `up`, `test`, `e2e`, `lint`, `build`, `down`. Параметры — `PYTHON`, `PHP`, `MODE`. Для локального стека выполните `make bootstrap` и `make up` либо `.\scripts\project.ps1 bootstrap` и `.\scripts\project.ps1 up`. `up` разрешён для `dev`.
+
+Для [изолированной проверки публикации](TESTING.md) выполните `make e2e` или `.\scripts\project.ps1 e2e`. Обёртки передают `--isolated`. Прямой вызов — `python scripts/project.py e2e --isolated --mode dev`. Требуются Python 3.11, uv 0.11.3 и Docker Compose с локальным Linux daemon в контексте `desktop-linux` на Windows или `default` на Linux. Режим prod и запуск без изоляции отклоняются до обращения к Docker. Штатный dev-стек запускать не требуется.
+
+Команда создаёт временное окружение по `locks/management-test.txt`, собирает образы из текущих исходников, а подписанный ZIP коннектора — из Git HEAD. Перед запуском приложений обе линии миграций применяются к отдельной PostgreSQL. Не используйте результат для подтверждения незакоммиченных правок плагина.
 
 `bootstrap` генерирует только локальные dev-ключи через `secrets`, не запускает сервисы, не устанавливает пакеты и не делает DDL/seed. Конфигурация сохраняется в игнорируемом `.seo-local/dev/environment.env`; каталог исключён и из Docker context. На POSIX права каталога/файла — 0700/0600; на Windows выставляется текущий владелец, удаляются унаследованные и чужие явные ACE, проверяется защищённый DACL с единственным owner SID/FullControl. И каталог, и файл проверяются до чтения существующих ключей. Повторный bootstrap сохраняет project name и ключи, неизвестные/дублирующие параметры, ссылки и неверный формат отвергаются. Это локальный файл с открытыми ключами, защищённый ОС, не production secret storage. Не копируйте его в чаты, Git, логи или артефакты.
 

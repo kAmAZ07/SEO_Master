@@ -1,4 +1,4 @@
-"""Isolated Compose browser acceptance for HITL; upstream audit is a persisted fixture."""
+"""Isolated Compose acceptance with Audit, Semantic, HITL and a signed WordPress connector."""
 import argparse
 import json
 import os
@@ -12,6 +12,25 @@ from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     from tests.wordpress.native import NativeWordPress
 
+
+API_ENTRY = """
+from dataclasses import replace
+import uvicorn
+from services.api_gateway.projects import network
+network._POLICY = replace(network._POLICY, allow_private_hosts=frozenset({'wordpress.test'}))
+uvicorn.run('services.api_gateway.main:app', host='0.0.0.0', port=8000)
+"""
+
+AUDIT_ENTRY = """
+from dataclasses import replace
+import uvicorn
+from services.audit_service import netio
+original = netio.build_policy
+def fixture_policy(**kwargs):
+    return replace(original(**kwargs), allow_private_hosts=frozenset({'wordpress.test'}))
+netio.build_policy = fixture_policy
+uvicorn.run('services.audit_service.main:app', host='0.0.0.0', port=8001)
+"""
 
 CLIENT_ENTRY = """
 import asyncio
@@ -41,22 +60,118 @@ uvicorn.run('services.client_api_gateway.main:app',host='0.0.0.0',port=8005)
 """
 
 
-def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
+def public_audit(wp: 'NativeWordPress', api: str) -> dict[str, str]:
+    from tests.wordpress.app_http import request
+
+    queued = request(api, 'POST', '/api/public/quick-audit', body={'url': 'http://wordpress.test/'})
+    claim = queued['claim_token']
+    assert claim and queued['audit_id'] == queued['uid']
+    wp.private_values.append(claim)
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        status = request(api, 'GET', '/api/public/audit-status/' + queued['uid'])
+        assert claim not in json.dumps(status)
+        if status['status'] == 'completed':
+            return {'sourceAuditId': queued['uid'], 'claimToken': claim}
+        if status['status'] not in {'queued', 'running', 'pending'}:
+            raise AssertionError('Public audit did not complete: ' + status['status'])
+        time.sleep(1)
+    raise TimeoutError('Public audit timed out')
+
+
+def verify_domain(wp: 'NativeWordPress', api: str, token: str, project_id: str) -> None:
+    from tests.wordpress.app_http import request
+
+    path = f'/api/projects/{project_id}/verification'
+
+    def issue() -> str:
+        issued = request(api, 'POST', path + '/challenge', token=token, expected=201)
+        assert issued['fileUrl'] == 'http://wordpress.test/seo-master-challenge.txt'
+        body = issued['fileBody']
+        assert isinstance(body, str) and body.startswith('seo-master-site-verification=')
+        wp.private_values.append(body.split('=', 1)[1])
+        return body
+
+    old, current = issue(), issue()
+    assert old != current
+    filename = '/var/www/html/seo-master-challenge.txt'
+    for body, expected in ((old, False), (current, True)):
+        # Exclusive creation in the disposable site. Never use a server-supplied path.
+        wp.run('exec', '-i', wp.wp, 'sh', '-ec', 'set -C; cat > "$1"', 'sh', filename, stdin=body)
+        try:
+            result = request(api, 'POST', path + '/check', token=token)
+            assert result['verified'] is expected
+            assert result['errorCode'] == (None if expected else 'token_mismatch')
+        finally:
+            wp.run('exec', wp.wp, 'unlink', filename)
+        if not expected:
+            time.sleep(6)  # Respect the gateway's five-second verification cooldown.
+    print('PASS AC-03: previous challenge rejected, real WordPress HTTP challenge verified.')
+
+
+def full_audit(api: str, token: str, project_id: str, url: str) -> str:
+    from tests.wordpress.app_http import request
+
+    queued = request(api, 'POST', '/api/audit/full', token=token,
+                     body={'projectId': project_id, 'url': url, 'maxPages': 1, 'maxDepth': 0})
+    audit_id = queued['audit_id']
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        result = request(api, 'GET', '/api/audit/status/' + audit_id, token=token)
+        assert result['project_id'] == project_id and result['mode'] == 'full'
+        if result['status'] == 'completed':
+            return audit_id
+        if result['status'] not in {'queued', 'running', 'pending'}:
+            raise AssertionError('Full audit did not complete: ' + result['status'])
+        time.sleep(1)
+    raise TimeoutError('Full audit did not finish in the isolated stack')
+
+
+def check_report(reporting: str, api: str, token: str, project_id: str, entry: dict[str, str]) -> None:
     from datetime import datetime, timedelta, timezone
+    from hashlib import sha256
+    import httpx
+    from tests.wordpress.app_http import request
+
+    # Reporting accepts only closed weeks. Use its explicit as_of input, without
+    # changing any persisted operation time or asking a live source for future data.
+    proposed = datetime.fromisoformat(entry['proposed_at']).astimezone(timezone.utc).date()
+    monday = proposed + timedelta(days=7 - proposed.weekday())
+    snapshot = {'snapshot_id': entry['operation_id'], 'source': 'management',
+                'captured_at': datetime.now(timezone.utc).isoformat()}
+    result = request(reporting, 'POST', '/reporting/reports', body={
+        'project_id': project_id, 'root_url': 'http://wordpress.test/', 'report_type': 'weekly',
+        'as_of': monday.isoformat(), 'include_sources': [],
+        'inputs': {'journal': [entry], 'snapshots': {'ledger': snapshot}}})
+    path = f"/api/projects/{project_id}/reports/{result['report_id']}"
+    manifest = request(api, 'GET', path + '/manifest', token=token)
+    assert manifest.pop('verification')['reproducible'] is True
+    assert manifest == result['manifest'] and manifest['project_id'] == project_id
+    rows = request(api, 'GET', path + '/rows?slice=journal', token=token)
+    assert rows['row_count'] == 1
+    row = dict(zip(rows['columns'], rows['rows'][0], strict=True))
+    for key in ('operation_id', 'task_id', 'recommendation_version_id', 'approval_id', 'state', 'receipt_ref'):
+        assert row[key] == entry[key]
+    with httpx.Client(timeout=30, trust_env=False, headers={'Authorization': 'Bearer ' + token}) as client:
+        for name in ('report', 'journal'):
+            response = client.get(api + path + '/csv', params={'slice': name})
+            assert response.status_code == 200
+            expected = next(f for f in manifest['files'] if f['name'] == name + '.csv')
+            assert sha256(response.content).hexdigest() == expected['sha256']
+    print('PASS AC-11: weekly report from operation snapshot, manifest, authenticated rows and CSV hashes.')
+
+
+def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
     from uuid import UUID, uuid4
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
-    from database.models import DomainAuthorization
-    from services.audit_service.db.models import CrawlResult
+    from services.management_service.proposal_handoff import audit_proposal_request, proposal_result
     from services.management_service.approval_service import ApprovalService
     from services.management_service.migrations.runner import migrate
     from services.management_service.models import Task, TaskStatus, TaskType
     from services.semantic_service.proposals.model import ExternalEntity
-    from services.semantic_service.proposals.repository import row_from_version
-    from shared.page_evidence import seal_evidence
     from tests.e2e.compose_stand import ComposeContainers
     from tests.e2e.image_credentials import check_saved_image
-    from tests.fixtures.management_proposal import management_proposal_fixture
     from tests.wordpress.app_http import AppStand, request, roles
     from tests.wordpress.field_matrix import php_value
     containers = ComposeContainers(directory, wp.owner, wp.network, wp.run)
@@ -71,7 +186,9 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
         stand = AppStand(wp)
         stand.build()
         stand.infrastructure()
-        for service, dockerfile in (('semantic', 'services/semantic_service/Dockerfile'),
+        for service, dockerfile in (('audit', 'services/audit_service/Dockerfile'),
+                                    ('reporting', 'services/reporting_service/Dockerfile'),
+                                    ('semantic', 'services/semantic_service/Dockerfile'),
                                     ('frontend', 'docker/frontend.Dockerfile'), ('browser', 'tests/e2e/Dockerfile.browser')):
             image = wp.owner + '-' + service + ':test'
             print('Building fixture image: ' + service)
@@ -83,46 +200,49 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
             database.alembic('upgrade', 'head')
             with database.engine.connect() as connection:
                 migrate(connection, expected_role=database.engine.url.username or '')
-            credentials = roles(database, wp, semantic=True)
+            credentials = roles(database, wp, full_stack=True)
             try:
-                api = stand.start('api', credentials['api'][2])
+                api = stand.start('api', credentials['api'][2], api_entry=API_ENTRY)
                 stand.start('management', credentials['management'][2])
+                stand.start('audit', credentials['audit'][2], audit_entry=AUDIT_ENTRY)
+                claim = public_audit(wp, api)
                 password = secrets.token_urlsafe(24) + 'aA9!'
                 wp.private_values.append(password)
                 email = 'browser@example.com'
                 user = request(api, 'POST', '/api/auth/register', body={'email': email, 'password': password})
                 token = user['token']
                 wp.private_values.extend([token, user['refreshToken']])
-                project = request(api, 'POST', '/api/projects', token=token,
-                    body={'name': 'Browser fixture', 'url': 'http://wordpress.test/'}, expected=201)
-                project_id, task_id, now = project['id'], str(uuid4()), datetime.now(timezone.utc)
-                workspace = database.scalar('SELECT workspace_id FROM audit_schema.projects WHERE id=:id', id=project_id)
+                body = {'name': 'Browser fixture', 'url': 'http://wordpress.test/', **claim}
+                project = request(api, 'POST', '/api/projects', token=token, body=body, expected=201)
+                assert project['claim']['status'] == 'claimed'
+                replay = request(api, 'POST', '/api/projects', token=token, body=body)
+                assert replay['id'] == project['id'] and replay['claim']['status'] == 'rejected'
+                project_id, task_id = project['id'], str(uuid4())
+                request(api, 'POST', '/api/audit/full', token=token, body={'projectId': project_id}, expected=403)
+                print('PASS AC-01/03: public audit claimed once, full audit denied until domain verification.')
+                verify_domain(wp, api, token, project_id)
+                semantic = stand.start('semantic', credentials['semantic'][2])
                 wp.php('update_option("seo_master_project_id",' + json.dumps(project_id) + ');')
-                entity = int(wp.php("$id=wp_insert_post(['post_type'=>'post','post_status'=>'publish','post_name'=>'browser-approval','post_title'=>'Мастерская обуви']); update_post_meta($id,'_seo_master_meta_title','Мастерская обуви'); echo $id;"))
+                entity = int(wp.php("$id=wp_insert_post(['post_type'=>'post','post_status'=>'publish','post_name'=>'browser-approval','post_title'=>'Мастерская зимней обуви']); update_post_meta($id,'_seo_master_meta_title','Мастерская обуви'); echo $id;"))
                 url = wp.php('echo get_permalink(' + str(entity) + ');')
-                facts, _, _ = management_proposal_fixture(target_url=url, project_id=project_id, task_id=task_id)
-                evidence = seal_evidence({'schema_version': 'page_evidence_v1', 'audit_id': 'browser-audit',
-                    'project_id': project_id, 'url': url, 'final_url': url, 'status_code': 200,
-                    'facts': facts['facts'], 'jsonld_blocks': 0})
-                _, _, version = management_proposal_fixture(target_url=url, project_id=project_id, task_id=task_id,
-                    entity=ExternalEntity(kind='post', id=str(entity)), evidence_override=[{
-                        'evidence_id': evidence['evidence_id'], 'sha256': evidence['content_hash']}])
-                with Session(database.engine) as session:
+                audit_id = full_audit(api, token, project_id, url)
+                engine = create_engine(credentials['management'][1], isolation_level='READ COMMITTED', hide_parameters=True)
+                with Session(engine) as session:
+                    crawl = ApprovalService(session).latest_audit_page(project_id, url)
+                    assert crawl['audit_id'] == audit_id
                     session.add(Task(id=UUID(task_id), project_id=UUID(project_id), task_type=TaskType.UPDATE_META,
                         status=TaskStatus.PENDING, url=url))
-                    session.add(row_from_version(version))
-                    session.add(CrawlResult(audit_id='browser-audit', project_id=project_id, root_url=url,
-                        mode='full', status='completed', created_at=now, updated_at=now, crawled_at=now,
-                        pages=[{'url': url, 'page_evidence': evidence}]))
-                    session.add(DomainAuthorization(id=str(uuid4()), project_id=project_id, workspace_id=workspace,
-                        status='verified', scope_origin='http://wordpress.test', scope_path_prefix='/',
-                        challenge_hash='0' * 64, subject_user_id=user['user']['id'], issued_at=now-timedelta(days=1),
-                        expires_at=now-timedelta(hours=23), verified_at=now))
                     session.commit()
-                engine = create_engine(credentials['management'][1], isolation_level='READ COMMITTED', hide_parameters=True)
+                proposal = audit_proposal_request(crawl, project_id=project_id, task_id=task_id, url=url,
+                                                  operation='title')
+                proposal.entity = ExternalEntity(kind='post', id=str(entity))
+                generated = request(semantic, 'POST', '/semantic/proposals', body=proposal.model_dump(mode='json'))
+                version = proposal_result(generated, proposal).version
+                assert version and version.changes[0].after == 'Мастерская зимней обуви'
                 with Session(engine) as session:
                     approval_id = str(ApprovalService(session).prepare(version, metadata={}).id)
                 engine.dispose()
+                print('PASS AC-04/07: full crawl, persisted evidence, Semantic proposal and pending approval.')
                 stand.start('client', credentials['client'][2], project_id=project_id, client_entry=CLIENT_ENTRY)
                 client_name = wp.owner + '-client'
                 wp.run('exec', client_name, 'python', '-c', "from pathlib import Path; Path('/tmp/ar9-hold-public').touch()")
@@ -281,7 +401,13 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                 resume('done')
                 assert wp.run('wait', browser_name).strip() == '0'
                 print('PASS AR-9 browser slice: real Compose/frontend/apps/signed WordPress; no mutation on view/approval; exact references; lost response without second apply; independent verified; manual drift denial; explicit rollback_verified.')
-                stand.start('semantic', credentials['semantic'][2])
+                reporting = stand.start('reporting', credentials['reporting'][2])
+                operation = request(api, 'GET', f'/api/hitl/tasks/{task_id}/executions/{operation_id}', token=token)
+                assert operation['state'] == 'rolled_back'
+                check_report(reporting, api, token, project_id, {
+                    'operation_id': operation_id, 'task_id': task_id, 'approval_id': approval_id,
+                    'recommendation_version_id': version.version_id, 'proposed_at': version.created_at,
+                    'state': operation['state'], 'receipt_ref': original['receipt']['receipt_id'], 'target': url})
                 wp.php("switch_theme('twentytwentyfive');")
                 destination = int(wp.php("echo wp_insert_post(['post_type'=>'post','post_status'=>'publish',"
                                          "'post_name'=>'browser-boots','post_title'=>'Зимние ботинки']);"))
@@ -290,7 +416,13 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                     if field == 'h1':
                         source = ('<!-- wp:heading {"level":1,"className":"seo-master-managed-h1"} -->\n'
                                   '<h1 class="wp-block-heading seo-master-managed-h1">Мастерская обуви</h1>\n<!-- /wp:heading -->')
-                        draft = {'entity_kind': 'post', 'entity_id': entity, 'field': field, 'text': 'Мастерская зимней обуви'}
+                        # The default single-post template adds a second H1. Use the
+                        # stock page template that delegates the heading to content.
+                        entity = int(wp.php("$id=wp_insert_post(['post_type'=>'page','post_status'=>'publish',"
+                                            "'post_name'=>'browser-heading','post_title'=>'Мастерская']);"
+                                            "update_post_meta($id,'_wp_page_template','page-no-title'); echo $id;"))
+                        url = wp.php(f"echo get_permalink({entity});")
+                        draft = {'entity_kind': 'page', 'entity_id': entity, 'field': field, 'text': 'Мастерская зимней обуви'}
                         task_type = TaskType.UPDATE_CONTENT
                     else:
                         source = ('<!-- wp:paragraph {"className":"seo-master-managed-link"} -->\n'
@@ -301,20 +433,11 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                         draft = {'entity_kind': 'page', 'entity_id': entity, 'field': field, 'text': 'Зимние ботинки',
                                  'destination_id': destination, 'destination_url': href}
                         task_type = TaskType.ADD_INTERNAL_LINKS
-                        link_facts, _, _ = management_proposal_fixture(target_url=url, project_id=project_id, task_id=str(uuid4()))
-                        link_facts['facts'].update(h1=['Каталог'], title='Каталог', text=draft['text'])
-                        evidence = seal_evidence({'schema_version': 'page_evidence_v1', 'audit_id': 'link-audit',
-                            'project_id': project_id, 'url': url, 'final_url': url, 'status_code': 200,
-                            'facts': link_facts['facts'], 'jsonld_blocks': 0})
-                        with Session(database.engine) as session:
-                            session.add(CrawlResult(audit_id='link-audit', project_id=project_id, root_url=url,
-                                mode='full', status='completed', created_at=now, updated_at=now, crawled_at=now,
-                                pages=[{'url': url, 'page_evidence': evidence}]))
-                            session.commit()
                     wp.php(f"wp_update_post(wp_slash(['ID'=>{entity},'post_content'=>" + php_value(source) + "]));")
+                    full_audit(api, token, project_id, url)
                     count_before = ledger_count()
                     block_id = str(uuid4())
-                    with Session(database.engine) as session:
+                    with Session(engine) as session:
                         session.add(Task(id=UUID(block_id), project_id=UUID(project_id), task_type=task_type,
                                          status=TaskStatus.PENDING, url=url))
                         session.commit()
@@ -382,8 +505,11 @@ def main() -> None:
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root))
     from scripts.backend import build_test_environment
-    from tests.wordpress.native import NativeWordPress
+    from scripts.project import require_local_docker
+    from tests.e2e.sentinel import independent_workload
+    from tests.wordpress.native import NativeWordPress, POSTGRES
     from uuid import uuid4
+    require_local_docker(args.docker_context)
     previous, previous_directory = dict(os.environ), Path.cwd()
     with tempfile.TemporaryDirectory(prefix='seo-browser-') as directory:
         workspace = Path(directory)
@@ -397,7 +523,8 @@ def main() -> None:
         os.environ['NETPOLICY_PROFILE'] = 'test'
         os.chdir(workspace)
         try:
-            run(root, workspace, wp)
+            with independent_workload(wp.run, POSTGRES):
+                run(root, workspace, wp)
         finally:
             os.chdir(previous_directory)
             os.environ.clear()

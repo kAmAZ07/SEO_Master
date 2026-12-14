@@ -16,6 +16,10 @@ MAX_DUMP = 64 * 1024 * 1024
 MAX_ARCHIVE = 2 * MAX_DUMP
 EVIDENCE = frozenset({"audit", "approval", "operation", "receipt", "verification", "rollback", "report"})
 KEY_ID = re.compile(rb"[A-Za-z0-9_-]{1,64}")
+DUMP_START = re.compile(rb"--\r?\n-- PostgreSQL database dump\r?\n--\r?\n\r?\n")
+DUMP_GUARD = re.compile(rb"\\restrict ([A-Za-z0-9]+)\r?\n")
+DUMP_END = re.compile(rb"(?m)^--\r?\n-- PostgreSQL database dump complete\r?\n--"
+                      rb"(?:\r?\n[\r\n]*\\unrestrict ([A-Za-z0-9]+))?[\r\n]*\Z")
 
 
 class ArchiveError(ValueError):
@@ -60,7 +64,7 @@ def _manifest(key_id: bytes, snapshot: datetime, data: bytes) -> bytes:
                       sha256(data).hexdigest().encode()))
 
 
-def _check_heads(data: bytes) -> None:
+def _check_dump(data: bytes) -> None:
     # Accept plain, data-bearing pg_dump COPY format only. Never assign the
     # currently installed schema version to an older or partial dump.
     for table, head in ((b"alembic_version", CORE_HEAD), (b"management_alembic_version", MANAGEMENT_HEAD)):
@@ -69,13 +73,25 @@ def _check_heads(data: bytes) -> None:
             rb"(?m)^" + re.escape(marker) + rb"\r?\n" + re.escape(head.encode()) + rb"\r?\n\\\.\r?$", data
         ):
             raise ArchiveError("dump_schema_mismatch")
+    # Both COPY sections can precede a failed pg_dump. Recent PostgreSQL
+    # clients also wrap the script in a matching pair of psql commands.
+    start = DUMP_START.match(data)
+    end = DUMP_END.search(data)
+    if not start or not end:
+        raise ArchiveError("dump_incomplete")
+    if data.startswith(b"\\restrict", start.end()):
+        guard = DUMP_GUARD.match(data, start.end())
+        if not guard or guard.group(1) != end.group(1):
+            raise ArchiveError("dump_incomplete")
+    elif end.group(1) is not None:
+        raise ArchiveError("dump_incomplete")
 
 
 def seal_archive(data: bytes, *, snapshot: datetime, key_id: str, key: bytes) -> bytes:
     label = key_id.encode()
     if not KEY_ID.fullmatch(label) or not 0 < len(data) <= MAX_DUMP:
         raise ArchiveError("invalid_archive_input")
-    _check_heads(data)
+    _check_dump(data)
     try:
         cipher = Fernet(key)
     except ValueError:
@@ -99,5 +115,5 @@ def open_archive(blob: bytes, *, expected_sha256: str, keys: Mapping[str, bytes]
             raise ArchiveError("manifest_invalid")
     except (InvalidToken, KeyError, ValueError, IndexError, OverflowError):
         raise ArchiveError("archive_unreadable") from None
-    _check_heads(data)
+    _check_dump(data)
     return RecoveredDump(snapshot, data)

@@ -1,7 +1,3 @@
-uv==0.11.3
-pytest==7.4.4
-pytest-asyncio==0.23.8
-mypy==1.8.0
-ruff==0.1.15
-PyYAML==6.0.3
-types-PyYAML==6.0.12.20250516
+-r test-tools.in
+# scripts/plugin_package.py signs the WordPress ZIP during platform checks.
+cryptography==50.0.2

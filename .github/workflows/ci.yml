@@ -35,9 +35,9 @@ jobs:
       - name: Проверить платформенные регрессии
         run: python -m unittest discover -s tests/platform -v
       - name: Проверить строгие типы платформенных инструментов
-        run: python -m mypy --strict --explicit-package-bases scripts/backend.py scripts/pytest_required.py scripts/project.py scripts/image_checks.py tests/platform tests/wordpress/run.py
+        run: python -m mypy --strict --explicit-package-bases scripts tests/platform tests/wordpress/run.py
       - name: Проверить линтер платформенных инструментов
-        run: python -m ruff check scripts/backend.py scripts/pytest_required.py scripts/project.py scripts/image_checks.py tests/platform tests/wordpress/run.py
+        run: python -m ruff check scripts tests/platform tests/wordpress/run.py
 
   backend-unit:
     name: Backend ${{ matrix.profile }} (${{ matrix.os }})

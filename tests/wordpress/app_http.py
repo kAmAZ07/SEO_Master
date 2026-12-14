@@ -145,7 +145,8 @@ class AppStand:
                 time.sleep(1)
         raise RuntimeError("own RabbitMQ startup timed out")
 
-    def start(self, service: str, role_url: str, *, project_id: str | None = None, client_entry: str = CLIENT_ENTRY) -> str:
+    def start(self, service: str, role_url: str, *, project_id: str | None = None, client_entry: str = CLIENT_ENTRY,
+              api_entry: str | None = None) -> str:
         port = {"api": 8000, "management": 8004, "client": 8005, "semantic": 8002}[service]
         name = self.wp.owner + "-" + service
         environment = {"ENVIRONMENT": "production", "DATABASE_URL": role_url, "LOG_LEVEL": "WARNING",
@@ -180,6 +181,8 @@ class AppStand:
             args.extend(["-e", key + "=" + value])
         if service == "client":
             args.extend(["--entrypoint", "python", self.images[service], "-B", "-c", client_entry])
+        elif service == "api" and api_entry is not None:
+            args.extend(["--entrypoint", "python", self.images[service], "-B", "-c", api_entry])
         else:
             args.append(self.images[service])
         self.wp.run(*args)
@@ -230,6 +233,9 @@ def roles(database: TempDatabase, wp: NativeWordPress, *, semantic: bool = False
                 conn.execute(text(f'GRANT INSERT,UPDATE ON public.event_outbox TO "{role}"'))
             else:
                 conn.execute(text(f'GRANT INSERT,UPDATE ON TABLE {tables} TO "{role}"'))
+            if service == "api":
+                # issue_challenge prunes expired, never-verified challenges.
+                conn.execute(text(f'GRANT DELETE ON audit_schema.domain_authorizations TO "{role}"'))
             if service == "management":
                 conn.execute(text(f'GRANT INSERT ON public.hitl_history,public.processed_events TO "{role}"'))
         local = make_url(database.url).set(username=role, password=password)

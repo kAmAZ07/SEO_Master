@@ -6,11 +6,58 @@ import unittest
 from unittest.mock import patch
 
 from tests.e2e.compose_stand import ComposeContainers
+from tests.e2e.sentinel import independent_workload
 
 OWNER = 'seo-wp-contract-' + 'a' * 32
 
 
 class ComposeFixtureTests(unittest.TestCase):
+    def test_sentinel_checks_identity_and_data_even_on_fixture_failure(self) -> None:
+        for fault in ('owner', 'restart', 'volume', 'data', 'fixture', 'none'):
+            with self.subTest(fault=fault):
+                cid = 'a' * 64
+                owner = marker = ''
+                finished = False
+                stopped: list[str] = []
+
+                def execute(*args: str, stdin: str = '') -> str:
+                    nonlocal owner, marker
+                    if args[:2] == ('container', 'run'):
+                        owner = args[args.index('--name') + 1]
+                        self.assertIn('--rm', args)
+                        self.assertIn('type=volume,destination=/sentinel', args)
+                        return cid
+                    if args[:2] == ('container', 'inspect'):
+                        return json.dumps([{
+                            'Id': cid, 'Name': '/' + owner, 'HostConfig': {'AutoRemove': True},
+                            'Config': {'Labels': {'seo.test.owner': 'other' if finished and fault == 'owner' else owner}},
+                            'State': {'Running': True, 'StartedAt': 'later' if finished and fault == 'restart' else 'now'},
+                            'Mounts': [{'Destination': '/sentinel', 'Type': 'volume',
+                                        'Name': 'changed' if finished and fault == 'volume' else 'original'}],
+                        }])
+                    if args[:2] == ('container', 'stop'):
+                        stopped.append(args[-1])
+                        return ''
+                    if args[:2] == ('exec', '-i'):
+                        marker = stdin
+                        return ''
+                    self.assertEqual(args, ('exec', cid, 'cat', '/sentinel/marker'))
+                    return 'changed' if fault == 'data' else marker
+
+                def scenario() -> None:
+                    nonlocal finished
+                    with independent_workload(execute, 'test'):
+                        finished = True
+                        if fault == 'fixture':
+                            raise ValueError('fixture failure')
+
+                if fault == 'none':
+                    scenario()
+                else:
+                    with self.assertRaises(ValueError if fault == 'fixture' else RuntimeError):
+                        scenario()
+                self.assertEqual(stopped, [] if fault == 'owner' else [cid])
+
     def test_partial_creation_cleanup_checks_owner(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch('tests.e2e.compose_stand.restrict_permissions'):
             for label, failure in ((OWNER, RuntimeError), ('somebody-else', RuntimeError),

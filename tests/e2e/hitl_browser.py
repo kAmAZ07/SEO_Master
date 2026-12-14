@@ -13,6 +13,14 @@ if TYPE_CHECKING:
     from tests.wordpress.native import NativeWordPress
 
 
+API_ENTRY = """
+from dataclasses import replace
+import uvicorn
+from services.api_gateway.projects import network
+network._POLICY = replace(network._POLICY, allow_private_hosts=frozenset({'wordpress.test'}))
+uvicorn.run('services.api_gateway.main:app', host='0.0.0.0', port=8000)
+"""
+
 CLIENT_ENTRY = """
 import asyncio
 from pathlib import Path
@@ -41,12 +49,41 @@ uvicorn.run('services.client_api_gateway.main:app',host='0.0.0.0',port=8005)
 """
 
 
+def verify_domain(wp: 'NativeWordPress', api: str, token: str, project_id: str) -> None:
+    from tests.wordpress.app_http import request
+
+    path = f'/api/projects/{project_id}/verification'
+
+    def issue() -> str:
+        issued = request(api, 'POST', path + '/challenge', token=token, expected=201)
+        assert issued['fileUrl'] == 'http://wordpress.test/seo-master-challenge.txt'
+        body = issued['fileBody']
+        assert isinstance(body, str) and body.startswith('seo-master-site-verification=')
+        wp.private_values.append(body.split('=', 1)[1])
+        return body
+
+    old, current = issue(), issue()
+    assert old != current
+    filename = '/var/www/html/seo-master-challenge.txt'
+    for body, expected in ((old, False), (current, True)):
+        # Exclusive creation in the disposable site. Never use a server-supplied path.
+        wp.run('exec', '-i', wp.wp, 'sh', '-ec', 'set -C; cat > "$1"', 'sh', filename, stdin=body)
+        try:
+            result = request(api, 'POST', path + '/check', token=token)
+            assert result['verified'] is expected
+            assert result['errorCode'] == (None if expected else 'token_mismatch')
+        finally:
+            wp.run('exec', wp.wp, 'unlink', filename)
+        if not expected:
+            time.sleep(6)  # Respect the gateway's five-second verification cooldown.
+    print('PASS AC-03: previous challenge rejected, real WordPress HTTP challenge verified.')
+
+
 def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     from uuid import UUID, uuid4
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
-    from database.models import DomainAuthorization
     from services.audit_service.db.models import CrawlResult
     from services.management_service.approval_service import ApprovalService
     from services.management_service.migrations.runner import migrate
@@ -85,7 +122,7 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
                 migrate(connection, expected_role=database.engine.url.username or '')
             credentials = roles(database, wp, semantic=True)
             try:
-                api = stand.start('api', credentials['api'][2])
+                api = stand.start('api', credentials['api'][2], api_entry=API_ENTRY)
                 stand.start('management', credentials['management'][2])
                 password = secrets.token_urlsafe(24) + 'aA9!'
                 wp.private_values.append(password)
@@ -96,7 +133,7 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
                 project = request(api, 'POST', '/api/projects', token=token,
                     body={'name': 'Browser fixture', 'url': 'http://wordpress.test/'}, expected=201)
                 project_id, task_id, now = project['id'], str(uuid4()), datetime.now(timezone.utc)
-                workspace = database.scalar('SELECT workspace_id FROM audit_schema.projects WHERE id=:id', id=project_id)
+                verify_domain(wp, api, token, project_id)
                 wp.php('update_option("seo_master_project_id",' + json.dumps(project_id) + ');')
                 entity = int(wp.php("$id=wp_insert_post(['post_type'=>'post','post_status'=>'publish','post_name'=>'browser-approval','post_title'=>'Мастерская обуви']); update_post_meta($id,'_seo_master_meta_title','Мастерская обуви'); echo $id;"))
                 url = wp.php('echo get_permalink(' + str(entity) + ');')
@@ -114,10 +151,6 @@ def run(root: Path, directory: Path, wp: 'NativeWordPress') -> None:
                     session.add(CrawlResult(audit_id='browser-audit', project_id=project_id, root_url=url,
                         mode='full', status='completed', created_at=now, updated_at=now, crawled_at=now,
                         pages=[{'url': url, 'page_evidence': evidence}]))
-                    session.add(DomainAuthorization(id=str(uuid4()), project_id=project_id, workspace_id=workspace,
-                        status='verified', scope_origin='http://wordpress.test', scope_path_prefix='/',
-                        challenge_hash='0' * 64, subject_user_id=user['user']['id'], issued_at=now-timedelta(days=1),
-                        expires_at=now-timedelta(hours=23), verified_at=now))
                     session.commit()
                 engine = create_engine(credentials['management'][1], isolation_level='READ COMMITTED', hide_parameters=True)
                 with Session(engine) as session:
@@ -382,7 +415,8 @@ def main() -> None:
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root))
     from scripts.backend import build_test_environment
-    from tests.wordpress.native import NativeWordPress
+    from tests.e2e.sentinel import independent_workload
+    from tests.wordpress.native import NativeWordPress, POSTGRES
     from uuid import uuid4
     previous, previous_directory = dict(os.environ), Path.cwd()
     with tempfile.TemporaryDirectory(prefix='seo-browser-') as directory:
@@ -397,7 +431,8 @@ def main() -> None:
         os.environ['NETPOLICY_PROFILE'] = 'test'
         os.chdir(workspace)
         try:
-            run(root, workspace, wp)
+            with independent_workload(wp.run, POSTGRES):
+                run(root, workspace, wp)
         finally:
             os.chdir(previous_directory)
             os.environ.clear()

@@ -241,8 +241,8 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r locks/management-test.txt
       - name: Check browser fixture source
         run: |
-          python -B -m ruff check tests/e2e/compose_stand.py tests/e2e/browser_flow.py tests/e2e/hitl_browser.py tests/e2e/image_credentials.py tests/platform/test_e2e_compose.py
-          python -B -m mypy --strict --explicit-package-bases tests/e2e/compose_stand.py tests/e2e/image_credentials.py tests/platform/test_e2e_compose.py
+          python -B -m ruff check tests/e2e/compose_stand.py tests/e2e/browser_flow.py tests/e2e/hitl_browser.py tests/e2e/image_credentials.py tests/e2e/sentinel.py tests/platform/test_e2e_compose.py
+          python -B -m mypy --strict --explicit-package-bases tests/e2e/compose_stand.py tests/e2e/image_credentials.py tests/e2e/sentinel.py tests/platform/test_e2e_compose.py
       - name: Run real browser against isolated Compose fixture
         run: python -u -B -m tests.e2e.hitl_browser --docker-context default --plugin-revision HEAD
 

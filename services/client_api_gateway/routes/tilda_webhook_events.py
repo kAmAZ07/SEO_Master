@@ -58,7 +58,15 @@ def reader_active(request: Request) -> bool:
     return bool(tilda_worker.configured() and task is not None and not task.done())
 
 
-@router.post('/webhook/published', dependencies=[Depends(require_service)])
+def require_hint_sender(x_internal_api_key: str | None = Header(default=None)) -> None:
+    # The public Gateway also forwards validated callbacks through this route.
+    key = settings.TILDA_WEBHOOK_FORWARD_API_KEY
+    if key and x_internal_api_key and hmac.compare_digest(x_internal_api_key.encode(), key.encode()):
+        return
+    require_service(x_internal_api_key)
+
+
+@router.post('/webhook/published', dependencies=[Depends(require_hint_sender)])
 def record_hint(payload: PublishHint, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
     if not reader_active(request):
         raise HTTPException(503, 'tilda_reader_not_ready')

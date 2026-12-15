@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     TILDA_PROJECT_ID: Optional[str] = None
     TILDA_ADAPTER_URL: Optional[str] = None
     TILDA_INTERNAL_API_KEY: Optional[str] = None
+    TILDA_WEBHOOK_FORWARD_API_KEY: Optional[str] = None
     TILDA_WEBHOOK_SECRET: Optional[str] = None
     TILDA_WEBHOOK_PUBLIC_URL: Optional[str] = None
     TILDA_SYNC_ENABLED: bool = False
@@ -56,6 +57,14 @@ class Settings(BaseSettings):
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOW_METHODS: str = 'GET,POST,PATCH,OPTIONS'
     CORS_ALLOW_HEADERS: str = '*'
+
+    def model_post_init(self, __context: object) -> None:
+        key = self.TILDA_WEBHOOK_FORWARD_API_KEY
+        if key is not None and (len(key) < 32 or key in (
+            self.INTERNAL_API_KEY, self.MANAGEMENT_EXECUTOR_API_KEY, self.CLIENT_EXECUTION_API_KEY,
+            self.TILDA_INTERNAL_API_KEY, self.TILDA_WEBHOOK_SECRET,
+        )):
+            raise RuntimeError('tilda_forward_identity_invalid')
 
     @field_validator('SERVICE_PORT', mode='before')
     @classmethod

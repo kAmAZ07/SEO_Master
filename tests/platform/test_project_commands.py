@@ -10,10 +10,24 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 from scripts import backend, project
 
 
 class ProjectCommandTests(unittest.TestCase):
+    def test_tilda_adapter_never_gets_the_shared_gateway_key(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        services = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+        key = "TILDA_WEBHOOK_FORWARD_API_KEY"
+        recipients = {name for name, spec in services.items() if key in spec.get("environment", {})}
+        self.assertEqual(recipients, {"tilda-adapter", "client-api-gateway"})
+        for name in recipients:
+            self.assertEqual(services[name]["environment"][key], "${TILDA_WEBHOOK_FORWARD_API_KEY:?bootstrap required}")
+        adapter = services["tilda-adapter"]["environment"]
+        self.assertNotIn("INTERNAL_API_KEY", adapter)
+        self.assertNotIn("${INTERNAL_API_KEY", str(adapter))
+
     def test_legacy_demo_commands_fail_closed_before_importing_database(self) -> None:
         root = Path(__file__).resolve().parents[2]
         for script in ('seed_demo_data.py', 'cleanup_demo_data.py'):
@@ -299,7 +313,7 @@ class ProjectCommandTests(unittest.TestCase):
             path = project.bootstrap(root, "dev")
             legacy = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
                                if line.partition("=")[0] not in {"MANAGEMENT_EXECUTOR_API_KEY", "CLIENT_EXECUTION_API_KEY",
-                                                                 "BLOCK_PROPOSAL_KEY"}) + "\n"
+                                                                 "BLOCK_PROPOSAL_KEY", "TILDA_WEBHOOK_FORWARD_API_KEY"}) + "\n"
             path.write_text(legacy, encoding="utf-8")
             with self.assertRaises(ValueError):
                 project.load_configuration(root, "dev")
@@ -309,10 +323,12 @@ class ProjectCommandTests(unittest.TestCase):
             self.assertEqual(upgraded.count("MANAGEMENT_EXECUTOR_API_KEY="), 1)
             self.assertEqual(upgraded.count("CLIENT_EXECUTION_API_KEY="), 1)
             self.assertEqual(upgraded.count("BLOCK_PROPOSAL_KEY="), 1)
+            self.assertEqual(upgraded.count("TILDA_WEBHOOK_FORWARD_API_KEY="), 1)
             project.bootstrap(root, "dev")
             self.assertEqual(path.read_text(encoding="utf-8"), upgraded)
             values = dict(line.split("=", 1) for line in upgraded.splitlines())
-            for key in ("CLIENT_EXECUTION_API_KEY", "BLOCK_PROPOSAL_KEY"):
+            for key in ("CLIENT_EXECUTION_API_KEY", "BLOCK_PROPOSAL_KEY", "TILDA_WEBHOOK_FORWARD_API_KEY",
+                        "TILDA_INTERNAL_API_KEY", "MANAGEMENT_EXECUTOR_API_KEY"):
                 reused = {**values, key: values["INTERNAL_API_KEY"]}
                 path.write_text("".join(f"{name}={value}\n" for name, value in reused.items()), encoding="utf-8")
                 with self.assertRaises(ValueError):

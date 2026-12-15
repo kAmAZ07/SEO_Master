@@ -149,7 +149,7 @@ services:
       TILDA_INTERNAL_API_KEY: ${TILDA_INTERNAL_API_KEY:?bootstrap required}
       TILDA_WEBHOOK_SECRET: ${TILDA_WEBHOOK_SECRET:?bootstrap required}
       TILDA_WEBHOOK_FORWARD_URL: http://client-api-gateway:8005/internal/tilda/webhook/published
-      TILDA_WEBHOOK_FORWARD_API_KEY: ${INTERNAL_API_KEY:?bootstrap required}
+      TILDA_WEBHOOK_FORWARD_API_KEY: ${TILDA_WEBHOOK_FORWARD_API_KEY:?bootstrap required}
 
   client-api-gateway:
     <<: *python
@@ -167,6 +167,7 @@ services:
       MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:?bootstrap required}
       MANAGEMENT_SERVICE_URL: http://management-web:8004
       TILDA_ADAPTER_URL: http://tilda-adapter:8010
+      TILDA_WEBHOOK_FORWARD_API_KEY: ${TILDA_WEBHOOK_FORWARD_API_KEY:?bootstrap required}
       TILDA_INTERNAL_API_KEY: ${TILDA_INTERNAL_API_KEY:?bootstrap required}
       TILDA_WEBHOOK_SECRET: ${TILDA_WEBHOOK_SECRET:?bootstrap required}
       TILDA_WEBHOOK_PUBLIC_URL: ${TILDA_WEBHOOK_PUBLIC_URL:-}

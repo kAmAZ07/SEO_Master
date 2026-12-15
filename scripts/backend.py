@@ -304,7 +304,15 @@ def build_test_environment(snapshot: Path, workspace: Path) -> dict[str, str]:
     return environment
 
 
-def run_tests(profile: Profile) -> int:
+def export_schema(source: Path, destination: Path) -> None:
+    # Publish only a complete file and never replace an existing destination.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        staged = Path(directory) / "schema.json"
+        shutil.copyfile(source, staged)
+        os.link(staged, destination)
+
+
+def run_tests(profile: Profile, openapi: Path | None = None) -> int:
     if sys.version_info[:2] != (3, 11):
         raise RuntimeError("Backend-профили требуют Python 3.11")
     environment = build_tool_environment()
@@ -328,7 +336,19 @@ def run_tests(profile: Profile) -> int:
              "-p", "no:cacheprovider", "-ra", "-q", *profile.tests],
             cwd=snapshot, env=environment, check=False,
         )
-        return result.returncode
+        if result.returncode or profile.name != "api":
+            return result.returncode
+        schema = subprocess.run(
+            [sys.executable, "-B", "-m", "scripts.gateway_schema"],
+            cwd=snapshot, env=environment, check=False,
+        )
+        if schema.returncode == 0 and openapi is not None:
+            try:
+                export_schema(snapshot / "gateway.openapi.json", openapi)
+            except OSError as error:
+                print(f"OpenAPI export failed ({type(error).__name__})", file=sys.stderr)
+                return 2
+        return schema.returncode
 
 
 def run_in_profile(profile: Profile, command: list[str], *, child_env: dict[str, str] | None = None) -> int:
@@ -358,8 +378,11 @@ def run_in_profile(profile: Profile, command: list[str], *, child_env: dict[str,
         return result.returncode
 
 
-def check_profile(profile: Profile) -> int:
-    return run_in_profile(profile, [str(Path(__file__).resolve()), "test", profile.name])
+def check_profile(profile: Profile, openapi: Path | None = None) -> int:
+    command = [str(Path(__file__).resolve()), "test", profile.name]
+    if openapi is not None:
+        command.extend(["--openapi", str(openapi.absolute())])
+    return run_in_profile(profile, command)
 
 
 def main() -> int:
@@ -371,6 +394,8 @@ def main() -> int:
     test_parser.add_argument("profile", choices=tuple(profile.name for profile in PROFILES))
     check_parser = subcommands.add_parser("check")
     check_parser.add_argument("profile", choices=tuple(profile.name for profile in PROFILES))
+    for command in (test_parser, check_parser):
+        command.add_argument("--openapi", type=Path, help="Сохранить проверенную схему Gateway в новый файл (api)")
     subcommands.add_parser("e2e-isolated")
     arguments = parser.parse_args()
     if arguments.command == "lock":
@@ -382,9 +407,11 @@ def main() -> int:
             "-u", "-m", "tests.e2e.hitl_browser", "--plugin-revision", "HEAD",
             "--docker-context", "desktop-linux" if os.name == "nt" else "default",
         ], child_env=build_environment())
+    if arguments.openapi is not None and arguments.profile != "api":
+        parser.error("--openapi доступен только для api")
     if arguments.command == "check":
-        return check_profile(get_profile(arguments.profile))
-    return run_tests(get_profile(arguments.profile))
+        return check_profile(get_profile(arguments.profile), arguments.openapi)
+    return run_tests(get_profile(arguments.profile), arguments.openapi)
 
 
 if __name__ == "__main__":

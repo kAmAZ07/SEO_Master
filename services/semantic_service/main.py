@@ -50,17 +50,21 @@ _runtime: LlmRuntime | None = None
 @app.on_event("startup")
 async def _startup() -> None:
     await init_db()
-    asyncio.create_task(maybe_start_crawl_completed_consumer())
-    asyncio.create_task(maybe_start_task_created_consumer())
-    app.state.event_alerts = start_alerts()
+    app.state.event_tasks = (
+        asyncio.create_task(maybe_start_crawl_completed_consumer()),
+        asyncio.create_task(maybe_start_task_created_consumer()),
+        start_alerts(),
+    )
     app.state.outbox_relay, app.state.outbox_stop = start_relay(async_db_runner(get_session), settings.rabbitmq_url)
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
-    alerts = getattr(app.state, "event_alerts", None)
-    if alerts is not None:
-        alerts.cancel()
+    tasks = getattr(app.state, "event_tasks", ())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    app.state.event_tasks = ()
     await stop_relay(getattr(app.state, "outbox_relay", None), getattr(app.state, "outbox_stop", None))
     if _runtime is not None:
         await _runtime.aclose()

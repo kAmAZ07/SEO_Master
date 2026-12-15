@@ -136,8 +136,19 @@ def _gsc_daily_clicks(summary: dict | None) -> float | None:
 @app.on_event("startup")
 async def _startup() -> None:
     await init_db()
-    asyncio.create_task(maybe_start_ffscore_consumer())
-    app.state.event_alerts = start_alerts()
+    app.state.event_tasks = (
+        asyncio.create_task(maybe_start_ffscore_consumer()),
+        start_alerts(),
+    )
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    tasks = getattr(app.state, "event_tasks", ())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    app.state.event_tasks = ()
 
 
 @app.get("/health")

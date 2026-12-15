@@ -110,6 +110,7 @@ PROFILES = (
         "tests/unit/test_event_replay.py",
         "tests/unit/test_event_health_alerts.py",
         "tests/unit/test_semantic_event_outbox_producer.py",
+        "tests/unit/test_semantic_consumer_lifecycle.py",
     )),
     Profile("reporting", "services/reporting_service/requirements.txt", (
         "tests/unit/test_csv_exporter.py",
@@ -117,6 +118,7 @@ PROFILES = (
         "tests/unit/test_source_health.py",
         "tests/unit/test_source_connectors.py",
         "tests/unit/test_reporting_score_metrics.py",
+        "tests/unit/test_reporting_consumer_lifecycle.py",
         "tests/unit/test_report_v1.py",
         "tests/unit/test_report_v1_service.py",
         "tests/unit/test_google_auth.py",

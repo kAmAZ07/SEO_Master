@@ -17,6 +17,7 @@ Client Gateway использует существующее мигрирова�
 | `TILDA_WEBHOOK_SECRET` | Секрет не короче 32 символов для защищённого адреса callback; bootstrap генерирует его. |
 | `TILDA_WEBHOOK_PUBLIC_URL` | HTTPS-база `https://<app>/api/tilda/webhook`, без query, fragment и userinfo. Без неё ручная синхронизация возможна, адрес callback отсутствует. |
 | `TILDA_ADAPTER_URL`, `TILDA_INTERNAL_API_KEY`, `INTERNAL_API_KEY` | Внутренний маршрут адаптера и разные сервисные границы. Ключи не короче 32 символов. |
+| `TILDA_WEBHOOK_FORWARD_API_KEY` | Отдельный ключ адаптера и Client только для `POST /internal/tilda/webhook/published`. Не даёт доступа к управлению проектами и выполнению команд. Для существующей dev-конфигурации повторите `python scripts/project.py bootstrap --mode dev` перед запуском. |
 
 Включённый, но не настроенный или остановившийся обработчик делает Client readiness неуспешной. Явно отключённый режим отображается как `disabled`; уведомления и новые синхронизации не подтверждаются до готовности обработчика. Адаптер в mock-режиме не выдаёт фиктивные данные или readiness. Проверка readiness не является проверкой подписки, квоты или доступности реального API Tilda.
 

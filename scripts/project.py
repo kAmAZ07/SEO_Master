@@ -30,9 +30,10 @@ SECRET_NAMES = (
     "POSTGRES_PASSWORD", "RUNTIME_DATABASE_PASSWORD", "REDIS_PASSWORD", "RABBITMQ_PASSWORD",
     "JWT_SECRET_KEY", "INTERNAL_API_KEY", "MANAGEMENT_EXECUTOR_API_KEY", "TILDA_INTERNAL_API_KEY",
     "TILDA_WEBHOOK_SECRET", "MASTER_ENCRYPTION_KEY",
-    "CLIENT_EXECUTION_API_KEY", "BLOCK_PROPOSAL_KEY",
+    "CLIENT_EXECUTION_API_KEY", "BLOCK_PROPOSAL_KEY", "TILDA_WEBHOOK_FORWARD_API_KEY",
 )
-UPGRADE_SECRET_NAMES = ("MANAGEMENT_EXECUTOR_API_KEY", "CLIENT_EXECUTION_API_KEY", "BLOCK_PROPOSAL_KEY")
+UPGRADE_SECRET_NAMES = ("MANAGEMENT_EXECUTOR_API_KEY", "CLIENT_EXECUTION_API_KEY", "BLOCK_PROPOSAL_KEY",
+                        "TILDA_WEBHOOK_FORWARD_API_KEY")
 OPTIONAL_CONFIGURATION_NAMES = frozenset(("WORDPRESS_V2_TARGETS_JSON", "SEO_MASTER_HMAC_SECRET", "SEO_MASTER_RECEIPT_SECRET", "DOMAIN_VERIFICATION_FRESH_DAYS", "VERIFICATION_DEADLINE_SECONDS", "TILDA_WEBHOOK_PUBLIC_URL", "TILDA_REQUESTS_PER_HOUR", "TILDA_SYNC_ENABLED"))
 CONFIGURATION_NAMES = frozenset(("COMPOSE_PROJECT_NAME", *SECRET_NAMES))
 FRONTEND_ROOT_FILES = frozenset((
@@ -184,14 +185,9 @@ def load_configuration(root: Path, mode: Mode, *, _allow_missing_upgrade_keys: b
             continue
         if re.fullmatch(r"[A-Za-z0-9_-]{43}=?", values[name]) is None:
             raise ValueError("Недопустимый формат локального ключа")
-    proposal_key = values.get("BLOCK_PROPOSAL_KEY")
-    if proposal_key is not None and any(secrets.compare_digest(proposal_key, values.get(name, ""))
-                                        for name in SECRET_NAMES if name != "BLOCK_PROPOSAL_KEY"):
-        raise ValueError("BLOCK_PROPOSAL_KEY должен быть отдельным ключом")
-    execution_key = values.get("CLIENT_EXECUTION_API_KEY")
-    if execution_key is not None and any(secrets.compare_digest(execution_key, values.get(name, ""))
-                                         for name in SECRET_NAMES if name != "CLIENT_EXECUTION_API_KEY"):
-        raise ValueError("Для вызовов Client Execution нужен отдельный ключ")
+    configured = [values[name] for name in SECRET_NAMES if name in values]
+    if len(set(configured)) != len(configured):
+        raise ValueError("Для каждого локального секрета требуется отдельное значение")
     for name in ("SEO_MASTER_HMAC_SECRET", "SEO_MASTER_RECEIPT_SECRET"):
         if name in values and (re.fullmatch(r"[0-9a-f]{64,128}", values[name]) is None or len(set(values[name])) < 8):
             raise ValueError("Недопустимый формат CMS-ключа")

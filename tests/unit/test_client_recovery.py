@@ -12,6 +12,35 @@ from services.client_api_gateway.hitl_executor import StatusReconciler, authorit
 from shared.hitl_execution import ExecutionError
 
 
+def test_tilda_forward_key_only_authorizes_publish_hints(monkeypatch):
+    from services.client_api_gateway.routes import tilda_webhook_events as routes
+    gateway, adapter = 'g' * 43, 'f' * 43
+    monkeypatch.setattr(routes.settings, 'INTERNAL_API_KEY', gateway)
+    monkeypatch.setattr(routes.settings, 'TILDA_WEBHOOK_FORWARD_API_KEY', adapter)
+    routes.require_hint_sender(gateway)
+    routes.require_hint_sender(adapter)
+    for check, key in ((routes.require_service, adapter), (routes.require_hint_sender, None),
+                       (routes.require_hint_sender, 'wrong')):
+        with pytest.raises(HTTPException) as error:
+            check(key)
+        assert error.value.status_code == 401
+    monkeypatch.setattr(routes.settings, 'TILDA_WEBHOOK_FORWARD_API_KEY', None)
+    with pytest.raises(HTTPException) as error:
+        routes.require_hint_sender(adapter)
+    assert error.value.status_code == 401
+    routes.require_hint_sender(gateway)
+
+
+@pytest.mark.parametrize('other', ['INTERNAL_API_KEY', 'CLIENT_EXECUTION_API_KEY', 'MANAGEMENT_EXECUTOR_API_KEY',
+                                   'TILDA_INTERNAL_API_KEY', 'TILDA_WEBHOOK_SECRET'])
+def test_tilda_forward_key_cannot_reuse_another_identity(monkeypatch, other):
+    from services.client_api_gateway.config import Settings
+    monkeypatch.setenv(other, 'f' * 43)
+    monkeypatch.setenv('TILDA_WEBHOOK_FORWARD_API_KEY', 'f' * 43)
+    with pytest.raises(RuntimeError, match='^tilda_forward_identity_invalid$'):
+        Settings()
+
+
 def test_client_tilda_import_supports_the_native_public_reader_factory():
     import subprocess
     import sys

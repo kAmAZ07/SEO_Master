@@ -1,6 +1,7 @@
 """Check the config and every historical layer of one disposable Docker image."""
 
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import tarfile
@@ -21,7 +22,7 @@ def _check_stream(stream: Reader, markers: tuple[bytes, ...]) -> None:
         tail = data[-overlap:] if overlap else b""
 
 
-def check_saved_image(path: Path, values: list[str]) -> int:
+def check_saved_image(path: Path, values: list[str]) -> tuple[int, str]:
     """Scan raw tar bytes, including names and deleted files. Never extract paths."""
     markers = tuple(value.encode() for value in values if value)
     if not markers:
@@ -38,6 +39,7 @@ def check_saved_image(path: Path, values: list[str]) -> int:
         layers = image["Layers"]
         if not isinstance(layers, list) or not layers:
             raise ValueError("image_layers_missing")
+        config_hash = hashlib.sha256()
         for index, name in enumerate([image["Config"], *layers]):
             member = archive.getmember(name)
             if not member.isfile() or not member.size:
@@ -50,6 +52,9 @@ def check_saved_image(path: Path, values: list[str]) -> int:
                 source.seek(0)
                 if index == 0:
                     _check_stream(source, markers)
+                    source.seek(0)
+                    while chunk := source.read(1024 * 1024):
+                        config_hash.update(chunk)
                 elif prefix.startswith(b"\x1f\x8b"):
                     with gzip.GzipFile(fileobj=source, mode="rb") as decoded:
                         _check_stream(decoded, markers)
@@ -57,4 +62,4 @@ def check_saved_image(path: Path, values: list[str]) -> int:
                     _check_stream(source, markers)
                 else:
                     raise ValueError("unsupported_image_layer_encoding")
-    return len(layers)
+    return len(layers), "sha256:" + config_hash.hexdigest()

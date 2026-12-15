@@ -1,5 +1,6 @@
 """Isolated Compose acceptance with Audit, Semantic, HITL and a signed WordPress connector."""
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -129,7 +130,6 @@ def full_audit(api: str, token: str, project_id: str, url: str) -> str:
 
 def check_report(reporting: str, api: str, token: str, project_id: str, entry: dict[str, str]) -> None:
     from datetime import datetime, timedelta, timezone
-    from hashlib import sha256
     import httpx
     from tests.wordpress.app_http import request
 
@@ -480,6 +480,7 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                     output = wp.run('logs', container)
                     if any(value and value in output for value in wp.private_values):
                         raise AssertionError(f'Fixture credential in log of {container}')
+                scanned = {}
                 for service, image in stand.images.items():
                     history = wp.run('image', 'history', '--no-trunc', '--format', '{{.CreatedBy}}', image)
                     if not history.strip() or any(value and value in history for value in wp.private_values):
@@ -488,8 +489,17 @@ print('PASS CMS: one logical mutation; exact receipt; same ID different hash409'
                         with tempfile.TemporaryDirectory(dir=directory) as export:
                             archive = Path(export) / 'image.tar'
                             wp.run('image', 'save', '--output', str(archive), image, timeout=300)
-                            layers = check_saved_image(archive, wp.private_values)
+                            layers, config_digest = check_saved_image(archive, wp.private_values)
+                            scanned[service] = {'config_digest': config_digest, 'layers': layers}
                             print(f'PASS AR-18 {service}: image config and {layers} layers checked.')
+                if set(scanned) != {'api', 'management', 'client', 'semantic', 'audit', 'reporting', 'frontend'}:
+                    raise AssertionError('Incomplete application image scan')
+                print('E2E_ARTIFACTS ' + json.dumps({
+                    'schema': 'e2e-artifacts/v1',
+                    'plugin_source_commit': wp.source_commit,
+                    'plugin_zip_sha256': sha256(wp.release_package).hexdigest(),
+                    'images': scanned,
+                }, sort_keys=True))
                 print('PASS AR-18: no literal fixture credentials in application, browser or WordPress logs or build history.')
             finally:
                 stand.stop_apps()

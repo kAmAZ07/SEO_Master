@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import gzip
+from hashlib import sha256
 import tarfile
 import tempfile
 from pathlib import Path
@@ -37,7 +38,7 @@ class ImageCheckTests(unittest.TestCase):
                     add("last", b"unknown" if location == "unknown" else gzip.compress(
                         padding + (marker.encode() if location == "last" else b"whiteout")))
                 if location == "clean":
-                    self.assertEqual(check_saved_image(path, [marker]), 2)
+                    self.assertEqual(check_saved_image(path, [marker]), (2, "sha256:" + sha256(b"{}").hexdigest()))
                 elif location == "unknown":
                     with self.assertRaises(ValueError):
                         check_saved_image(path, [marker])

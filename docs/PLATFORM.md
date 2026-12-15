@@ -129,6 +129,29 @@ CODEOWNERS обозначает ответственность, но не зам
 
 Автодеплой выключен, пока `DEPLOY_ENABLED` не установлен владельцем. Production promotion требует собственного проверенного процесса.
 
+### Манифест развёртывания (§18)
+
+Запускайте `python -m scripts.deployment_manifest` из корня репозитория в
+окружении `locks/tooling.txt`. Передайте `--revision` с полным SHA коммита,
+`--package` с путём к [подписанному ZIP](../adapters/wordpress-plugin/PUBLISHING.md),
+`--trust-file` с независимо полученным списком доверенных открытых ключей
+и `--output` с именем нового файла вне checkout. Для каждого приложения
+добавьте отдельный аргумент `--image SERVICE=REGISTRY/PATH@sha256:DIGEST`.
+
+Обязательны `api-gateway`, `audit-service`, `semantic-service`, `reporting-service`,
+`client-api-gateway`, `tilda-adapter`, `management-web` и `frontend`.
+Укажите digest опубликованного манифеста из реестра, 64 строчных hex-символа.
+Не используйте локальный ID образа или digest конфигурации из E2E.
+Worker и beat используют тот же образ, что management-web. Ссылки PostgreSQL,
+Redis и RabbitMQ берутся из базового Compose выбранного коммита.
+
+Утилита сверяет подпись, коммит и файлы плагина с Git. JSON
+`seo-master-deployment/v1` фиксирует версии обеих схем БД и SHA-256 Compose
+и шаблона окружения. Рабочий файл секретов в него не входит. Хеш результата
+сохраните отдельно в доверенном журнале сборки. Проверка выполняется офлайн.
+Доступность образов, их происхождение из той же ревизии и фактическую
+конфигурацию стенда сверяют отдельно перед развёртыванием.
+
 ## Единый интерфейс Make/PowerShell
 `Makefile` и `scripts/project.ps1` вызывают один `scripts/project.py`. Bash, GNU Make и Unix toolchain не обязательны для Windows. Общие требования: Python 3.11, инструменты из hash-locked tooling-окружения; backend-профили дополнительно требуют uv 0.11.3. Frontend устанавливается заново во временный tracked-source snapshot и требует ровно Node.js 24.14.1 с комплектным npm, как в CI/build image; рабочий `node_modules` не используется. PHP передаётся явно через `--php`, `-Php` или Make-переменную `PHP`.
 

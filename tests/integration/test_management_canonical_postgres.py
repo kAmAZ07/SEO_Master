@@ -154,7 +154,53 @@ def test_canonical_delete_is_restricted_and_downgrade_preserves_binding(canonica
     )
 
 
-def test_legacy_data_are_not_reassigned_even_if_core_uuid_and_host_match():
+def test_first_canonical_upgrade_preserves_tenant_data_and_database_objects():
+    from tests.integration.test_management_recovery_postgres import revision
+
+    with TempDatabase() as database:
+        core_fixture(database)
+        revision(database.engine, "upgrade", "20261109_002_canonical")
+        for project in (PROJECT, OTHER):
+            task = insert_task(database, project)
+            database.run(
+                "INSERT INTO public.hitl_approvals (id,task_id,project_id,status,diff_data) "
+                "VALUES (:id,:task,:project,'PENDING',CAST(:diff AS jsonb))",
+                id=uuid.uuid4(), task=task, project=uuid.UUID(project), diff='{"before":null,"after":""}',
+            )
+        database.run(
+            "CREATE VIEW public.retained_decisions AS "
+            "SELECT p.id,p.owner_id,p.workspace_id,row_to_json(t)::text AS task,"
+            "row_to_json(a)::text AS approval FROM public.tasks t "
+            "JOIN public.hitl_approvals a ON a.task_id=t.id AND a.project_id=t.project_id "
+            "JOIN audit_schema.projects p ON p.id=t.canonical_project_id"
+        )
+        database.run(
+            "CREATE FUNCTION public.retained_count() RETURNS bigint LANGUAGE sql STABLE "
+            "AS $$ SELECT count(*) FROM public.retained_decisions $$"
+        )
+        decisions = "SELECT * FROM public.retained_decisions ORDER BY id"
+        objects = (
+            "SELECT relname,relowner,relacl::text FROM pg_class WHERE relnamespace='public'::regnamespace "
+            "AND relname IN ('tasks','hitl_approvals','retained_decisions','idx_tasks_project_status') "
+            "ORDER BY relname"
+        )
+        before = database.rows(decisions)
+        assert [tuple(row[:3]) for row in before] == [(p, p, p) for p in (PROJECT, OTHER)]
+        owners = database.rows(objects)
+        assert len(owners) == 4
+        index = "SELECT pg_get_indexdef('public.idx_tasks_project_status'::regclass)"
+        definition = database.scalar(index)
+        upgrade(database)
+        upgrade(database)
+        assert database.scalar("SELECT version_num FROM public.management_alembic_version") == HEAD
+        assert database.scalar("SELECT public.retained_count()") == 2
+        assert database.rows(decisions) == before
+        assert database.rows(objects) == owners
+        assert database.scalar(index) == definition
+
+
+@pytest.mark.parametrize("from_ledger", [False, True])
+def test_legacy_data_are_not_reassigned_even_if_core_uuid_and_host_match(from_ledger):
     with TempDatabase() as database:
         projects, tasks = legacy(database)
         core_fixture(database)
@@ -164,15 +210,18 @@ def test_legacy_data_are_not_reassigned_even_if_core_uuid_and_host_match():
             id=projects[0][0]["id"],
             old=PROJECT,
         )
-        upgrade(database, LEDGER_HEAD)
+        if from_ledger:
+            upgrade(database, LEDGER_HEAD)
         with pytest.raises(RuntimeError, match="CANONICAL_LEGACY_REVIEW_REQUIRED"):
             upgrade(database)
         assert database.rows("SELECT row_to_json(p) FROM public.projects p") == projects
         assert database.rows("SELECT row_to_json(t) FROM public.tasks t") == tasks
-        assert (
-            database.scalar("SELECT version_num FROM public.management_alembic_version")
-            == LEDGER_HEAD
-        )
+        assert database.scalar("SELECT name FROM public.retained_project_names") == "Preserve"
+        if from_ledger:
+            assert database.scalar("SELECT version_num FROM public.management_alembic_version") == LEDGER_HEAD
+        else:
+            for name in ("management_alembic_version", "management_migration_state", "hitl_history", "management_outbox"):
+                assert database.scalar("SELECT to_regclass(:name)", name="public." + name) is None
         with database.engine.connect() as connection, pytest.raises(
             RuntimeError, match="SCHEMA_NOT_READY"
         ):
